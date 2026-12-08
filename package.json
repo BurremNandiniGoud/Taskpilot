@@ -1,0 +1,4 @@
+{"name":"taskpilot","private":true,"type":"module","engines":{"node":">=22.13"},
+"scripts":{"dev":"concurrently \"npm run dev:server\" \"npm run dev:web\"","dev:server":"tsx --env-file-if-exists=.env server/index.ts","dev:web":"vite web --port 5173 --strictPort --host 127.0.0.1","test":"tsx --test test/safety.test.ts","typecheck":"tsc --noEmit"},
+"dependencies":{"express":"^4.21.2","socket.io":"^4.8.1","socket.io-client":"^4.8.1","playwright":"^1.49.1","zod":"^3.24.1","react":"^18.3.1","react-dom":"^18.3.1"},
+"devDependencies":{"tsx":"^4.19.2","typescript":"^5.7.2","vite":"^6.0.7","concurrently":"^9.1.2"}}

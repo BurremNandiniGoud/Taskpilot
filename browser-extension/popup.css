@@ -1,0 +1,10 @@
+body{width:330px;margin:0;background:#f4f5fb;color:#211f35;font:14px/1.45 "Segoe UI",sans-serif}
+main{padding:16px}
+h1{margin:0;color:#25205e;font-size:21px}
+p{margin:4px 0 12px;color:#68667a}
+button{padding:8px 12px;border:0;border-radius:6px;background:#ffc83d;font-weight:700;cursor:pointer}
+#results{margin-top:12px}
+.tab{border-top:1px solid #ddd;padding:10px 0}
+.tab strong{display:block}
+.tab small{display:block;overflow-wrap:anywhere;color:#68667a}
+.warning{color:#a12727}

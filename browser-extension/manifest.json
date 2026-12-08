@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "TaskPilot BookMyShow Connector",
+  "version": "0.1.0",
+  "description": "Connects TaskPilot to a BookMyShow tab you select.",
+  "host_permissions": [
+    "https://bookmyshow.com/*",
+    "https://*.bookmyshow.com/*",
+    "http://127.0.0.1:5173/*"
+  ],
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "action": {
+    "default_title": "Check BookMyShow tabs",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://bookmyshow.com/*",
+        "https://*.bookmyshow.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "externally_connectable": {
+    "matches": ["http://127.0.0.1:5173/*"]
+  }
+}

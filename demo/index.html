@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>Demo Cinema (test site, no real tickets)</title>
+<h1>Demo Cinema</h1><p>Movie: Sky Harbour. Today. Gold seats ₹320 each, no fees.</p>
+<div id="shows"><button>Show 4:00 PM</button> <button>Show 7:00 PM</button></div>
+<div id="seats" hidden><p>Available Gold seats</p><button>Seat G1</button> <button>Seat G2</button> <button>Seat G3</button>
+<p id="sum">No seats selected</p><button id="pay">Proceed to pay</button></div>
+<script>
+let show;const picked=new Set();
+shows.onclick=e=>{if(e.target.tagName==="BUTTON"){show=e.target.textContent;seats.hidden=false;draw()}};
+seats.onclick=e=>{const t=e.target.textContent;if(t.startsWith("Seat ")){picked.has(t)?picked.delete(t):picked.add(t);draw()}};
+function draw(){sum.textContent=show+". Selected: "+([...picked].join(", ")||"none")+". Total ₹"+picked.size*320}
+pay.onclick=()=>alert("Demo only");
+</script>
