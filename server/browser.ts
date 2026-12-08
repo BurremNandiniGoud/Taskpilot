@@ -5,7 +5,9 @@ import { validateBrowserAction } from "./action-policy.ts";
 export class Handoff extends Error {}
 const hosts = (process.env.ALLOWED_HOSTS ?? "127.0.0.1").split(",").map(s => s.trim());
 let context: BrowserContext | undefined;
+let tabManager: BrowserTabManager<Page> | undefined;
 let externalBridge: {
+  activate(): Promise<void>;
   observe(): Promise<ObservedPage>;
   act(action: Action & { expectedName?: string; expectedTag?: string; expectedHref?: string }): Promise<void>;
 } | undefined;
@@ -19,6 +21,71 @@ type ObservedPage = {
   sensitiveFields?: number;
 };
 
+export interface ManagedBrowserTab {
+  close(): Promise<void>;
+  isClosed(): boolean;
+  bringToFront(): Promise<void>;
+}
+
+export interface ManagedBrowserContext<T extends ManagedBrowserTab> {
+  pages(): T[];
+  newPage(): Promise<T>;
+}
+
+export class BrowserTabManager<T extends ManagedBrowserTab> {
+  private bookingPage?: T;
+  private activePage?: T;
+  private readonly temporaryPages = new Set<T>();
+
+  constructor(private readonly managedContext: ManagedBrowserContext<T>) {}
+
+  async getBookingPage() {
+    if (!this.bookingPage || this.bookingPage.isClosed()) {
+      this.bookingPage = this.managedContext.pages().find(candidate => !candidate.isClosed())
+        || await this.managedContext.newPage();
+    }
+    this.activePage = this.bookingPage;
+    return this.bookingPage;
+  }
+
+  async openDecisionTab() {
+    const decisionPage = await this.managedContext.newPage();
+    this.temporaryPages.add(decisionPage);
+    this.activePage = decisionPage;
+    return decisionPage;
+  }
+
+  async switchToTab(target: T) {
+    if (!this.managedContext.pages().includes(target) || target.isClosed()) {
+      throw new Error("The requested browser tab is no longer available.");
+    }
+    this.activePage = target;
+    await target.bringToFront();
+  }
+
+  async returnToBookingTab() {
+    const bookingPage = await this.getBookingPage();
+    this.activePage = bookingPage;
+    await bookingPage.bringToFront();
+  }
+
+  getActivePage() {
+    return this.activePage;
+  }
+
+  listTabs() {
+    return this.managedContext.pages();
+  }
+
+  async closeTemporaryTabs() {
+    for (const temporaryPage of this.temporaryPages) {
+      if (!temporaryPage.isClosed()) await temporaryPage.close();
+    }
+    this.temporaryPages.clear();
+    if (this.bookingPage && !this.bookingPage.isClosed()) this.activePage = this.bookingPage;
+  }
+}
+
 export function setExternalBridge(bridge?: typeof externalBridge) {
   externalBridge = bridge;
   lastObserved = undefined;
@@ -27,9 +94,14 @@ export function setExternalBridge(bridge?: typeof externalBridge) {
 async function page(): Promise<Page> {
   if (!context) {
     context = await chromium.launchPersistentContext("./.taskpilot-browser-profile", { headless: false, viewport: { width: 1280, height: 800 } });
-    context.on("close", () => (context = undefined));
+    tabManager = new BrowserTabManager(context);
+    context.on("close", () => {
+      context = undefined;
+      tabManager = undefined;
+    });
   }
-  return context.pages().at(-1) ?? context.newPage();
+  if (!tabManager) tabManager = new BrowserTabManager(context);
+  return await tabManager.getBookingPage();
 }
 export async function close() {
   if (externalBridge) {
@@ -37,9 +109,15 @@ export async function close() {
     return;
   }
   await context?.close();
+  context = undefined;
+  tabManager = undefined;
 }
 export function isOpen() { return !!context || !!externalBridge; }
 export function hasExternalBridge() { return !!externalBridge; }
+export async function returnToBookingTab() {
+  if (externalBridge) await externalBridge.activate();
+  else if (tabManager) await tabManager.returnToBookingTab();
+}
 export async function open(url: string) {
   if (!isAllowedUrl(url, hosts)) throw new Error("URL is not on the allowed list: " + url);
   await (await page()).goto(url, { timeout: 30000 });
@@ -100,6 +178,7 @@ export async function act(a: Action) {
     throw new Handoff(error instanceof Error ? error.message : "The action was blocked by backend policy.");
   }
   if (externalBridge) {
+    await externalBridge.activate();
     if (a.kind === "navigate") return externalBridge.act(a);
     if (a.kind === "wait") return externalBridge.act(a);
     if (a.kind === "scroll") return externalBridge.act(a);

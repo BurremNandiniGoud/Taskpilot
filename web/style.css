@@ -4,9 +4,13 @@ main{max-width:760px;margin:24px auto;padding:0 16px 40px}
 header{margin:12px 0 20px}h1{font-size:2.4rem;margin:0;color:#25205e}header p{margin:4px 0;color:#69677a}
 .card{background:#fff;border:1px solid #e5e6ef;border-radius:12px;padding:18px;margin:12px 0;box-shadow:0 4px 18px #25205e10}
 textarea,input{display:block;width:100%;margin:8px 0;padding:11px;border:1px solid #bbbcd0;border-radius:8px;font:inherit}
+label{display:block;margin:10px 0;font-weight:600}
+input[type="checkbox"]{display:inline-block;width:auto;margin:0 7px 0 0;padding:0;vertical-align:middle}
 button{margin:4px 8px 4px 0;padding:9px 14px;font:inherit;background:#ececf5;border:0;border-radius:8px;cursor:pointer}
 button.primary{background:#ffc83d;color:#211f35;font-weight:700}
 .badge{display:inline-block;background:#eeeafe;color:#4b4098;padding:5px 9px;border-radius:999px;font-weight:700}
 dl{display:grid;grid-template-columns:180px 1fr;gap:6px 12px}dt{font-weight:700}dd{margin:0}
 .handoff{border:2px solid #dba400}.approval{border:2px solid #25205e}
+.live-panel{border-left:5px solid #4b4098}.live-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.live-heading h2{margin:0}
+.user-prompt{border:2px solid #dba400}
 li{margin:7px 0;overflow-wrap:anywhere}time{color:#777;margin-right:8px}

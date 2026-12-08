@@ -1,6 +1,36 @@
-# TaskPilot (local prototype)
+# TaskPilot
 
-## Run on Windows
+## Standalone Chrome extension
+1. Install the project dependencies with `npm install`.
+2. Run `npm run build`, then `npm test`.
+3. Open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**.
+4. Select the generated `dist/` folder (not the `browser-extension/` source folder, which contains unbundled TSX). This extension runs in Chrome and does not
+   require the local dashboard, backend server, or a separately launched browser.
+5. Open **Settings**, choose **Google Gemini** or **OpenAI**, enter that provider's API
+   key, and save it. The keys are stored separately in trusted Chrome extension storage
+   and used only by the extension service worker.
+6. Enter a request in the popup or side panel. Review the parsed booking details and
+   approve before TaskPilot opens BookMyShow.
+
+The extension displays live task activity and can focus the BookMyShow tab. Before
+opening the site, it asks for a showtime range and seat category when they are missing.
+It selects the earliest visible show in that range and, when the seat map exposes
+accessible seat controls, chooses an adjacent available block near the row center.
+TaskPilot may scroll or adjust browser zoom to inspect the map; if it cannot identify
+the requested category or seats safely, it asks you to handle that step manually.
+It recognizes BookMyShow city route codes such as `hyd`, remembers the verified city
+when later booking routes omit it, and pauses if a ticket, seat-map, or food route shows
+a date different from the requested date. On the optional food-and-beverages page, it
+asks you to review the show and seats and stops before checkout or payment.
+It stops after seat selection and before checkout or payment, and does not bypass
+CAPTCHA, queues, or access restrictions. The live BookMyShow showtime and seat-map
+flow has not been end-to-end verified.
+
+## Legacy local prototype
+The local dashboard and backend remain available separately for development/testing.
+They are not required by the standalone extension.
+
+### Run on Windows
 1. Install Node.js 24 LTS (22.13+ works).
 2. Create a Google AI Gemini API key and enable Gemini API access.
 3. Double-click `start.bat`. Set `GEMINI_API_KEY` in `.env` when Notepad opens.
@@ -11,32 +41,25 @@
 Tests: `npm test`
 
 Gemini retries transient overload/network failures up to six attempts with capped,
-jittered backoff. If all attempts fail, the task pauses with a **Retry Gemini** button;
-the browser session is preserved and the page is re-inspected before any next action.
+jittered backoff. If Gemini returns an invalid decision, TaskPilot reports the validation
+problem and offers **Retry Gemini**; the current page is re-inspected without replaying
+the previous browser action.
 
-## Connect an existing Chrome tab
-1. Start TaskPilot with `npm run dev`.
-2. In Chrome, open `chrome://extensions`, enable Developer mode, and choose **Load unpacked**.
-3. Select the project's `browser-extension` folder, then reload the BookMyShow tab.
-4. Open the TaskPilot extension, choose **Check tabs**, and select **Use this tab in TaskPilot**.
-5. TaskPilot inspects that same tab. Review and approve the booking request before it acts.
+Task requirements and progress are stored with the task. TaskPilot asks for missing
+movie, city, date, and ticket count; it asks for a budget only when the instruction
+requests a limit but omits its amount. Optional time and seat preferences use the
+central defaults in `server/booking-defaults.ts` (17:00-22:00, Gold, adjacent seats).
+Change the available defaults from the dashboard's **Settings** panel; they persist in
+the local TaskPilot database and are not uploaded with the source repository.
+When the page presents structured show candidates, TaskPilot filters by availability
+and budget, ranks suitable options locally, and asks you to choose only when the leading
+options are tied. The dashboard includes recorded decisions and execution metrics.
+Gemini still analyzes the inspected page to propose actions; the local ranking applies
+only after show candidates have been extracted.
 
-The connector has host access only to BookMyShow and TaskPilot on
-`127.0.0.1:5173`. It reuses an existing TaskPilot tab when available; it does not launch a
-separate Chromium browser in the default `BROWSER_MODE=chrome-extension` mode. It does not
-read cookies, browser storage, or field values. It sends a
-small sanitized view of the visible page to Gemini. Payment/purchase controls and website
-access restrictions remain blocked; CAPTCHA and Cloudflare challenges are never bypassed.
-If the page is blocked, stop and follow the website's instructions instead of continuing
-automation.
-
-`BROWSER_MODE=playwright` explicitly enables the separate Playwright browser instead.
-Keep the default `chrome-extension` setting to use your existing Chrome tabs.
-
-At a readable seat map, TaskPilot asks for a preferred A-Z row and seat number(s) before selecting. If the
-map is ambiguous, it asks you to select seats manually. Paid food/drink add-ons require
-your confirmation of the displayed item and price. Pay/checkout/final-purchase controls
-remain blocked; payment is always your step.
+The older local dashboard/browser-connector path is separate from the standalone
+extension. The generated `dist/` package does not connect to `127.0.0.1` or the legacy
+Gemini backend.
 
 ## Using a real site
 Set `START_URL` and `ALLOWED_HOSTS` (e.g. `example.com`) in `.env`. Read the site's terms first.
@@ -46,7 +69,7 @@ Do not use it where automation is prohibited.
 - Flat folders instead of apps/ and packages/.
 - Built-in `node:sqlite` instead of better-sqlite3.
 - Actions target numbered elements rather than role/name.
-- You confirm the request as written; there is no structured requirement extraction.
+- Booking requirements are extracted locally from common natural-language and labelled request formats.
 - Not included: website-specific adapter, screenshot preview, task history screen, clear-data button
   (delete `data/` and `.taskpilot-browser-profile/`).
 
