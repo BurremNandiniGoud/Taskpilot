@@ -31,8 +31,10 @@ function isUnavailable(control: PageControl) {
   return control.disabled || /\b(booked|sold|occupied|unavailable|reserved|blocked|not available)\b/i.test(control.name);
 }
 
+
 export function findSeatCategoryOption(controls: PageControl[], category: string) {
   const wanted = normalized(category);
+
   return controls.find(control =>
     isInteractive(control) &&
     !parseSeatLabel(control.name) &&
@@ -40,6 +42,7 @@ export function findSeatCategoryOption(controls: PageControl[], category: string
     normalized(control.name).includes(wanted),
   );
 }
+
 
 export function selectedSeatLabels(controls: PageControl[]) {
   return controls.flatMap(control => {

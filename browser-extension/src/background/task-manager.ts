@@ -438,7 +438,15 @@ async function advanceTask(tabId: number) {
       task.manualShowtimePending = undefined;
       const requestedCategory = task.request.seatCategory!;
       const categoryControl = findSeatCategoryOption(snapshot.controls, requestedCategory);
+      const categoryVisible = new RegExp(
+       `(?:₹|rs\\.?\\s*)?\\s*\\d+\\s*${requestedCategory.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`,
+       "i",
+      ).test(snapshot.text);
       if (!task.seatCategorySelected) {
+        if (categoryVisible) {
+             task.seatCategorySelected = true;
+             await writeTask(task);
+      }
         if (categoryControl?.selected) {
           task.seatCategorySelected = true;
           await writeTask(task);

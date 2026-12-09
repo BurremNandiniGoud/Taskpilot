@@ -1,3 +1,4 @@
+
 const CITY_ALIASES: Record<string, string> = {
   mahabubnagar: "mahbubnagar",
   mahbubnagar: "mahbubnagar",
@@ -40,8 +41,29 @@ export function bookMyShowCityMatches(
   requestedCity: string,
   previouslyVerified = false,
 ) {
-  const observedCity = bookMyShowRouteCityKey(url) ||
-    bookMyShowHomeCityKey(url) ||
-    bookMyShowTitleCityKey(title);
-  return observedCity ? observedCity === bookMyShowCityKey(requestedCity) : previouslyVerified;
+  // The home-page URL contains the city selected by the user.
+  const homeCity = bookMyShowHomeCityKey(url);
+
+  if (homeCity) {
+    return homeCity === bookMyShowCityKey(requestedCity);
+  }
+
+  // The page title may also contain the selected city.
+  const titleCity = bookMyShowTitleCityKey(title);
+
+  if (titleCity) {
+    return titleCity === bookMyShowCityKey(requestedCity);
+  }
+
+  // A seat-layout URL can use a short or internal city slug.
+  // Do not compare that slug directly with the requested city name.
+  const routeCity = bookMyShowRouteCityKey(url);
+
+  if (routeCity) {
+    return previouslyVerified;
+  }
+
+  // Keep the previous verification when the page URL
+  // does not provide enough information to identify the city.
+  return previouslyVerified;
 }
