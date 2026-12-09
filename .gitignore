@@ -1,6 +1,5 @@
 node_modules/
 web/dist/
-dist/
 .env
 data/
 .taskpilot-browser-profile/
