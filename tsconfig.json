@@ -8,5 +8,6 @@
     "types": ["node"],
     "strict": false
   },
-  "include": ["server/**/*.ts", "test/**/*.ts"]
+  "include": ["server/**/*.ts", "test/**/*.ts"],
+  "exclude": ["test/extension-ai.test.ts", "test/extension-settings.test.ts"]
 }

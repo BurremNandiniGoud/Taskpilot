@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "TaskPilot",
+  "version": "0.2.0",
+  "description": "A standalone, user-approved BookMyShow booking assistant.",
+  "permissions": [
+    "storage",
+    "tabs",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "https://bookmyshow.com/*",
+    "https://*.bookmyshow.com/*",
+    "https://api.openai.com/*",
+    "https://generativelanguage.googleapis.com/*"
+  ],
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Open TaskPilot",
+    "default_popup": "popup.html"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "options_page": "options.html",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://bookmyshow.com/*",
+        "https://*.bookmyshow.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

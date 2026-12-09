@@ -43,9 +43,15 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
       return;
     }
     if (message.type === "ACTIVATE_TAB") {
-      chrome.tabs.update(tab.id, { active: true }, () => {
-        if (chrome.runtime.lastError) sendResponse({ error: "Could not switch to the BookMyShow tab." });
-        else sendResponse({ ok: true });
+      chrome.windows.update(tab.windowId, { focused: true }, () => {
+        if (chrome.runtime.lastError) {
+          sendResponse({ error: "Could not focus the BookMyShow browser window." });
+          return;
+        }
+        chrome.tabs.update(tab.id, { active: true }, () => {
+          if (chrome.runtime.lastError) sendResponse({ error: "Could not switch to the BookMyShow tab." });
+          else sendResponse({ ok: true });
+        });
       });
       return;
     }
