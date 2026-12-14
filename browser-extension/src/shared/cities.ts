@@ -3,12 +3,23 @@ const CITY_ALIASES: Record<string, string> = {
   mahabubnagar: "mahbubnagar",
   mahbubnagar: "mahbubnagar",
   mahaboobnagar: "mahbubnagar",
+  sangareddy: "sangareddy",
+  sangareddi: "sangareddy",
   hyd: "hyderabad",
 };
 
 export function bookMyShowCityKey(value: string) {
   const key = value.toLocaleLowerCase().replace(/[^a-z0-9]/g, "");
   return CITY_ALIASES[key] || key;
+}
+
+export function requestedCity(prompt: string, extracted: string | null) {
+  const match = prompt.match(/\b(?:from [a-z ]+? to|in)\s+([a-z]+(?: [a-z]+)??)(?=\s+(?:today|tomorrow|day after|on|at|for|between|from|with|around|after|before|\d)\b|[,!.?]|$)/i);
+  if (!match) return extracted;
+  const key = bookMyShowCityKey(match[1]);
+  // Only override model output for explicit destinations or known city names.
+  if (/^from /i.test(match[0]) || Object.values(CITY_ALIASES).includes(key)) return match[1];
+  return extracted;
 }
 
 export function bookMyShowHomeCityKey(value: string) {
@@ -23,6 +34,8 @@ export function bookMyShowHomeCityKey(value: string) {
 export function bookMyShowRouteCityKey(value: string) {
   try {
     const path = new URL(value).pathname;
+    const city = path.match(/^\/movies\/([^/]+)\/(?!buytickets\/|ET\d+(?:\/|$))[^/]+\/(?:buytickets|ET\d+)(?:\/|$)/i);
+    if (city) return bookMyShowCityKey(city[1]);
     const match = path.match(/^\/movies\/([^/]+)\/seat-layout(?:\/|$)/i);
     return match ? bookMyShowCityKey(match[1]) : undefined;
   } catch {
@@ -41,29 +54,15 @@ export function bookMyShowCityMatches(
   requestedCity: string,
   previouslyVerified = false,
 ) {
-  // The home-page URL contains the city selected by the user.
-  const homeCity = bookMyShowHomeCityKey(url);
-
-  if (homeCity) {
-    return homeCity === bookMyShowCityKey(requestedCity);
-  }
-
-  // The page title may also contain the selected city.
-  const titleCity = bookMyShowTitleCityKey(title);
-
-  if (titleCity) {
-    return titleCity === bookMyShowCityKey(requestedCity);
-  }
-
-  // A seat-layout URL can use a short or internal city slug.
-  // Do not compare that slug directly with the requested city name.
   const routeCity = bookMyShowRouteCityKey(url);
+  const requestedCityKey = bookMyShowCityKey(requestedCity);
+  const recognizedRouteCities = Object.values(CITY_ALIASES);
 
-  if (routeCity) {
-    return previouslyVerified;
+  if (routeCity &&
+      (routeCity === requestedCityKey || recognizedRouteCities.includes(routeCity) || !url.includes("/seat-layout/"))) {
+    return routeCity === requestedCityKey;
   }
 
-  // Keep the previous verification when the page URL
-  // does not provide enough information to identify the city.
-  return previouslyVerified;
+  const observedCity = bookMyShowHomeCityKey(url) || bookMyShowTitleCityKey(title);
+  return observedCity ? observedCity === requestedCityKey : previouslyVerified;
 }

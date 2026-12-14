@@ -6,6 +6,8 @@ header{margin:12px 0 20px}h1{font-size:2.4rem;margin:0;color:#25205e}header p{ma
 textarea,input{display:block;width:100%;margin:8px 0;padding:11px;border:1px solid #bbbcd0;border-radius:8px;font:inherit}
 label{display:block;margin:10px 0;font-weight:600}
 input[type="checkbox"]{display:inline-block;width:auto;margin:0 7px 0 0;padding:0;vertical-align:middle}
+label.consent-option{display:flex;align-items:flex-start;gap:8px;font-size:.88rem;font-weight:400;color:#56546b}
+label.consent-option input[type="checkbox"]{flex:none;margin-top:5px}
 button{margin:4px 8px 4px 0;padding:9px 14px;font:inherit;background:#ececf5;border:0;border-radius:8px;cursor:pointer}
 button.primary{background:#ffc83d;color:#211f35;font-weight:700}
 .badge{display:inline-block;background:#eeeafe;color:#4b4098;padding:5px 9px;border-radius:999px;font-weight:700}

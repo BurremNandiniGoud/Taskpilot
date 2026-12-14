@@ -126,13 +126,28 @@ test("extracts a natural-language request and asks only for its missing city", (
   assert.deepEqual(classifyRequirements(context).critical, ["city"]);
 });
 test("extracts labelled booking fields without treating later labels as a cinema", () => {
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: bookingDefaults.timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const tomorrow = new Date(`${today}T12:00:00Z`);
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  const expectedDate = tomorrow.toISOString().slice(0, 10);
+  const labelledDate = new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  }).format(tomorrow);
   const requirements = extractRequirements(
-    "Movie Alias rukmini City Mahbubnagar Cinema Flexible Date dec9 Time 10am Tickets 1 Seat category c Maximum total ₹500",
+    `Movie Alias rukmini City Mahbubnagar Cinema Flexible Date ${labelledDate} Time 10am Tickets 1 Seat category c Maximum total ₹500`,
   );
   assert.equal(requirements.movie, "Alias rukmini");
   assert.equal(requirements.city, "Mahbubnagar");
   assert.equal(requirements.cinema, undefined);
-  assert.equal(requirements.date, "2026-12-09");
+  assert.equal(requirements.date, expectedDate);
   assert.equal(requirements.time, "10am");
   assert.equal(requirements.tickets, 1);
   assert.equal(requirements.seatCategory, undefined);

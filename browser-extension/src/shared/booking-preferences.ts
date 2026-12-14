@@ -11,7 +11,7 @@ function parseClock(hourValue: string, minuteValue: string | undefined, meridiem
   if (meridiem) {
     if (hour < 1 || hour > 12) return undefined;
     hour = hour % 12 + (meridiem === "p" ? 12 : 0);
-  } else if (hour > 23 || (hour > 0 && hour <= 12)) {
+  } else if (hour > 23 || (hour > 0 && hour <= 12 && !minuteValue)) {
     return undefined;
   }
   return hour * 60 + minute;
@@ -22,7 +22,7 @@ function formatClock(minutes: number) {
 }
 
 export function parseShowtimePreference(value: string, ranges: TimeOfDayRanges): TimeRange | undefined {
-  const text = value.trim().replace(/[–—]/g, "-");
+  const text = value.trim().replace(/\b\d{4}-\d{2}-\d{2}\b/g, " ").replace(/[–—]/g, "-");
   if (!text) return undefined;
 
   const token = String.raw`(\d{1,2})(?::([0-5]\d))?\s*(a\.?m\.?|p\.?m\.?)?`;
@@ -65,6 +65,14 @@ export function parseShowtimePreference(value: string, ranges: TimeOfDayRanges):
   return undefined;
 }
 
+export const movieFormats = ["2D", "3D", "IMAX 2D", "IMAX 3D", "4DX 2D", "4DX 3D", "4DX", "EPIQ", "SCREENX"];
+
+export function explicitFormat(text: string) {
+  const formats = [...text.toUpperCase().matchAll(/\b(?:(?:IMAX|4DX)\s+)?[23]\s*D\b|\b(?:EPIQ|4DX|SCREENX)\b/g)]
+    .map(match => match[0].replace(/\s+/g, " ").replace(/([23]) D/, "$1D"));
+  return new Set(formats).size === 1 ? formats[0] : null;
+}
+
 export function normalizeExplicitPreferences(
   request: BookingRequest,
   instruction: string,
@@ -76,6 +84,9 @@ export function normalizeExplicitPreferences(
     : "";
   return {
     ...request,
+    language: request.language && promptWords.includes(" " + request.language.trim().toLowerCase() + " ")
+      ? request.language : null,
+    format: explicitFormat(instruction),
     timeRange: parseShowtimePreference(instruction, ranges) || null,
     seatCategory: categoryWords && promptWords.includes(categoryWords) ? request.seatCategory : null,
   };

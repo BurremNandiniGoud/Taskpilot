@@ -1,3 +1,16 @@
+import type {
+  AgentTaskCore,
+  BrowserAction as GenericBrowserAction,
+  BrowserControl,
+  BrowserObservation,
+  CanvasLayerGeometry,
+  CanvasPageGeometry,
+  CanvasRegionGeometry,
+  ElementGeometry,
+  SeatMapProposal,
+  ViewportGeometry,
+} from "./agent-contracts.js";
+
 export interface TimeRange {
   start: string;
   end: string;
@@ -10,6 +23,8 @@ export interface BookingRequest {
   city: string | null;
   location: string | null;
   cinema: string | null;
+  language: string | null;
+  format?: string | null;
   date: string | null;
   timeRange: TimeRange | null;
   ticketCount: number | null;
@@ -17,7 +32,7 @@ export interface BookingRequest {
   maxTotal: number | null;
 }
 
-export type RequirementField = "movie" | "city" | "date" | "ticketCount" | "timeRange" | "seatCategory";
+export type RequirementField = "language" | "format" | "movie" | "city" | "date" | "ticketCount" | "timeRange" | "seatCategory";
 
 export interface BookingDefaults {
   timezone: string;
@@ -40,6 +55,8 @@ export type TaskStatus =
   | "OPENING_BOOKMYSHOW"
   | "RUNNING"
   | "WAITING_FOR_USER"
+  | "WAITING_FOR_SEAT_ANALYSIS"
+  | "WAITING_FOR_SEAT_APPROVAL"
   | "LOGIN_HANDOFF"
   | "WAITING_FOR_DECISION"
   | "PRICE_HANDOFF"
@@ -68,7 +85,8 @@ export interface PriceBreakdown {
   seatLabels: string[];
 }
 
-export interface TaskState {
+export interface TaskState extends AgentTaskCore {
+  adapterId: "bookmyshow";
   id: string;
   instruction: string;
   status: TaskStatus;
@@ -77,7 +95,12 @@ export interface TaskState {
   createdAt: string;
   activity: ActivityEntry[];
   decisions: Array<{ label: string; reason: string; automatic: boolean; at: string }>;
+  bookingWait?: { phase: string; until: number; signature?: string };
+  pendingShow?: { minutes: number; name: string; href?: string };
+  refreshDocument?: string;
   cityVerified?: boolean;
+  languageVerified?: boolean;
+  languageVerificationPending?: boolean;
   bookingTabId?: number;
   pendingField?: RequirementField;
   pendingQuestion?: string;
@@ -86,8 +109,16 @@ export interface TaskState {
   selectedShowtime?: string;
   manualShowtimePending?: boolean;
   seatCategorySelected?: boolean;
+  seatCategoryAvailabilityVerified?: boolean;
+  seatCategorySelectionRequired?: boolean;
+  pendingSeatCount?: number;
+  pendingSeatCategory?: string;
+  pendingSeatSetupAdvance?: boolean;
+  pendingSeatSelection?: string;
   seatTargetLabels?: string[];
   selectedSeatLabels?: string[];
+  seatMapProposal?: SeatMapProposal;
+  pendingSeatClick?: string;
   seatMapAdjustmentStage?: number;
   seatMapOriginalZoom?: number;
   error?: string;
@@ -113,29 +144,14 @@ export interface PublicExtensionSettings {
   usage: ExtensionSettings["usage"];
 }
 
-export interface PageControl {
-  id: number;
-  tag: string;
-  name: string;
-  disabled: boolean;
-  role?: string;
-  selected?: boolean;
-  href?: string;
-  inputType?: string;
-}
+export type PageControl = BrowserControl;
+export type PageSnapshot = BrowserObservation;
+export type BrowserAction = GenericBrowserAction;
 
-export interface PageSnapshot {
-  url: string;
-  title: string;
-  text: string;
-  controls: PageControl[];
-  blocked: boolean;
-  sensitiveFields: number;
-}
-
-export type BrowserAction =
-  | { kind: "click"; id: number; expectedName: string }
-  | { kind: "fill"; id: number; expectedName: string; value: string }
-  | { kind: "navigate"; url: string }
-  | { kind: "scroll"; direction: "up" | "down" }
-  | { kind: "wait"; milliseconds: number };
+export type {
+  CanvasLayerGeometry,
+  CanvasPageGeometry,
+  CanvasRegionGeometry,
+  ElementGeometry,
+  ViewportGeometry,
+};

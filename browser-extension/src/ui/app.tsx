@@ -1,8 +1,10 @@
+import { movieFormats } from "../shared/booking-preferences";
 import { Component, useEffect, useState, type ErrorInfo, type FormEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { DEFAULT_MODELS } from "../shared/defaults";
 import type { ExtensionMessage, ExtensionResponse, ExtensionState } from "../shared/messages";
 import type { ApiProvider, TaskState } from "../shared/types";
+import type { SeatMapScreenshot } from "../shared/agent-contracts";
 import "./style.css";
 
 class AppErrorBoundary extends Component<{ children: ReactNode }, { error?: string }> {
@@ -67,16 +69,16 @@ function useExtensionState() {
 
 function useCommand(refresh: () => Promise<void>, setError: (message: string) => void) {
   const [busy, setBusy] = useState(false);
-  async function run(message: ExtensionMessage) {
+  async function run(message: ExtensionMessage): Promise<ExtensionResponse | undefined> {
     setBusy(true);
     setError("");
     try {
-      await send(message);
+      const response = await send(message);
       await refresh();
-      return true;
+      return response;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "The action failed.");
-      return false;
+      return undefined;
     } finally {
       setBusy(false);
     }
@@ -84,8 +86,71 @@ function useCommand(refresh: () => Promise<void>, setError: (message: string) =>
   return { busy, run };
 }
 
-function TaskView({ task, run, busy }: { task: TaskState; run: (message: ExtensionMessage) => Promise<boolean>; busy: boolean }) {
+function SeatMapPreview({
+  screenshot,
+  seats,
+}: {
+  screenshot: SeatMapScreenshot;
+  seats: Array<{ label: string; x: number; y: number }>;
+}) {
+  return (
+    <div className="seat-map-preview" style={{ marginTop: 14, overflow: "hidden", border: "1px solid #dfe6f0", borderRadius: 8 }}>
+      <div className="seat-map-image" style={{ position: "relative", width: "100%", background: "#edf1f7" }}>
+        <img src={screenshot.dataUrl} alt="Current BookMyShow seat-map viewport" style={{ display: "block", width: "100%", height: "auto" }} />
+        {seats.map(seat => (
+          <span
+            className="seat-map-marker"
+            key={seat.label}
+            style={{
+              position: "absolute",
+              left: `${seat.x * 100}%`,
+              top: `${seat.y * 100}%`,
+              transform: "translate(-50%, -50%)",
+              padding: "2px 4px",
+              border: "1px solid white",
+              borderRadius: 5,
+              color: "white",
+              background: "#26734d",
+              boxShadow: "0 1px 5px #0008",
+              fontSize: 10,
+              fontWeight: 700,
+              whiteSpace: "nowrap",
+            }}
+          >
+            {seat.label}
+          </span>
+        ))}
+      </div>
+      <dl className="seat-map-metadata" style={{ display: "grid", gridTemplateColumns: "90px minmax(0, 1fr)", gap: "5px 10px", margin: 0, padding: 10, fontSize: 11 }}>
+        <dt>Page</dt><dd>{screenshot.url}</dd>
+        <dt>Observation</dt><dd>{screenshot.observationId || "unavailable"}</dd>
+        <dt>Captured</dt><dd>{screenshot.capturedAt}</dd>
+        <dt>Image size</dt><dd>{screenshot.imageWidth} × {screenshot.imageHeight}px</dd>
+        <dt>Viewport</dt><dd>
+          {screenshot.canvasGeometry.viewport.width} × {screenshot.canvasGeometry.viewport.height}px
+          {" · "}DPR {screenshot.canvasGeometry.viewport.devicePixelRatio}
+          {" · "}scroll {screenshot.canvasGeometry.viewport.scrollX},{screenshot.canvasGeometry.viewport.scrollY}
+        </dd>
+        <dt>Canvas layers</dt><dd>{JSON.stringify(screenshot.canvasGeometry.regions)}</dd>
+      </dl>
+    </div>
+  );
+}
+
+function TaskView({
+  task,
+  run,
+  busy,
+}: {
+  task: TaskState;
+  run: (message: ExtensionMessage) => Promise<ExtensionResponse | undefined>;
+  busy: boolean;
+}) {
   const [answer, setAnswer] = useState("");
+  const [shareWithGemini, setShareWithGemini] = useState(
+    task.screenshotConsent.granted && task.screenshotConsent.recipient === "gemini",
+  );
+  const [seatMapScreenshot, setSeatMapScreenshot] = useState<SeatMapScreenshot>();
   return (
     <section className="card">
       <div className="task-heading">
@@ -96,6 +161,11 @@ function TaskView({ task, run, busy }: { task: TaskState; run: (message: Extensi
         <span className={`status status-${task.status.toLowerCase()}`}>{task.status.replaceAll("_", " ")}</span>
       </div>
       <p className="step">{task.currentStep}</p>
+      <p className="fine-print">
+        Screenshot sharing for this task: {task.screenshotConsent.granted
+          ? `consented for ${task.screenshotConsent.recipient === "openai" ? "OpenAI" : "Google Gemini"}`
+          : "off"}.
+      </p>
       {task.status === "WAITING_FOR_REQUIREMENTS" && (
         <form onSubmit={event => {
           event.preventDefault();
@@ -104,7 +174,15 @@ function TaskView({ task, run, busy }: { task: TaskState; run: (message: Extensi
           });
         }}>
           <label htmlFor="requirement-answer">{task.pendingQuestion}</label>
-          <input id="requirement-answer" value={answer} onChange={event => setAnswer(event.target.value)} autoComplete="off" />
+          {task.pendingField === "format" ? (
+            <select id="requirement-answer" value={answer} onChange={event => setAnswer(event.target.value)} required>
+              <option value="">Choose a format</option>
+              {movieFormats.map(format => <option key={format}>{format}</option>)}
+            </select>
+          ) : (
+            <input id="requirement-answer" value={answer} onChange={event => setAnswer(event.target.value)}
+              placeholder={task.pendingField === "language" ? "e.g. Telugu" : undefined} autoComplete="off" />
+          )}
           <button disabled={busy || !answer.trim()}>Submit answer</button>
         </form>
       )}
@@ -116,6 +194,66 @@ function TaskView({ task, run, busy }: { task: TaskState; run: (message: Extensi
             .join("\n")}</pre>
           <button className="primary" disabled={busy} onClick={() => run({ type: "APPROVE_TASK" })}>
             Approve and start browser
+          </button>
+        </>
+      )}
+      {task.status === "WAITING_FOR_SEAT_ANALYSIS" && (
+        <div className="seat-map-consent">
+          <label className="consent-option">
+            <input
+              type="checkbox"
+              checked={shareWithGemini}
+              onChange={event => setShareWithGemini(event.target.checked)}
+            />
+            <span>
+              I agree to send the visible BookMyShow screenshot and booking details to Google Gemini
+              for this task’s seat-map analysis. This consent is task-specific and off by default.
+            </span>
+          </label>
+          <button
+            className="primary"
+            disabled={busy || !shareWithGemini}
+            onClick={async () => {
+              const response = await run({ type: "ANALYZE_SEAT_MAP", shareWithGemini });
+              if (response?.ok && response.seatMapScreenshot) {
+                setSeatMapScreenshot(response.seatMapScreenshot);
+              }
+            }}
+          >
+            Analyze visible seats with Gemini
+          </button>
+        </div>
+      )}
+      {task.status === "WAITING_FOR_SEAT_APPROVAL" && task.seatMapProposal && (
+        <>
+          {seatMapScreenshot && <SeatMapPreview screenshot={seatMapScreenshot} seats={task.seatMapProposal.seats} />}
+          {!seatMapScreenshot && (
+            <p className="fine-print">
+              The screenshot preview is no longer in memory. Refresh and re-analyze before approving any clicks.
+            </p>
+          )}
+          <button
+            className="primary"
+            disabled={busy || !seatMapScreenshot}
+            onClick={() => run({
+              type: "APPROVE_SEAT_MAP_PLAN",
+              observationId: task.seatMapProposal!.observationId,
+              imageFingerprint: task.seatMapProposal!.imageFingerprint,
+            })}
+          >
+            Approve these seats and verify each click
+          </button>
+          <button
+            className="secondary"
+            disabled={busy || !shareWithGemini}
+            onClick={async () => {
+              const response = await run({ type: "ANALYZE_SEAT_MAP", shareWithGemini });
+              if (response?.ok && response.seatMapScreenshot) {
+                setSeatMapScreenshot(response.seatMapScreenshot);
+              }
+            }}
+          >
+            Refresh screenshot and proposal
           </button>
         </>
       )}
@@ -154,7 +292,56 @@ function TaskApp({ compact = false }: { compact?: boolean }) {
   const { state, error, refresh, setError } = useExtensionState();
   const { busy, run } = useCommand(refresh, setError);
   const [instruction, setInstruction] = useState("");
+  const [screenshotConsent, setScreenshotConsent] = useState(false);
+  const [dumpingSnapshot, setDumpingSnapshot] = useState(false);
+  const [seatMapDiagnostic, setSeatMapDiagnostic] = useState<SeatMapScreenshot>();
   const active = state?.task && !["CANCELLED", "FAILED", "PAYMENT_HANDOFF"].includes(state.task.status);
+
+  async function dumpPageSnapshot() {
+    setDumpingSnapshot(true);
+    setError("");
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id === undefined) throw new Error("Could not find the active browser tab.");
+      const result = await chrome.tabs.sendMessage(tab.id, { type: "TASKPILOT_DUMP_PAGE" });
+      if (!result?.ok || !result.snapshot || !result.region ||
+          typeof result.region.html !== "string") {
+        throw new Error(result?.error || "The content script returned an invalid snapshot fixture.");
+      }
+
+      const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const downloads = [
+        {
+          name: `taskpilot-snapshot-${timestamp}.json`,
+          type: "application/json",
+          contents: JSON.stringify({
+            capturedAt: result.capturedAt,
+            snapshot: result.snapshot,
+            region: { scope: result.region.scope, file: `taskpilot-region-${timestamp}.html` },
+          }, null, 2),
+        },
+        {
+          name: `taskpilot-region-${timestamp}.html`,
+          type: "text/html",
+          contents: `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><title>Sanitized page region</title>${result.region.html}`,
+        },
+      ];
+      for (const download of downloads) {
+        const url = URL.createObjectURL(new Blob([download.contents], { type: download.type }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = download.name;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not export the page snapshot.");
+    } finally {
+      setDumpingSnapshot(false);
+    }
+  }
 
   async function openSidePanel() {
     try {
@@ -176,6 +363,29 @@ function TaskApp({ compact = false }: { compact?: boolean }) {
         </div>
       </header>
       {error && <div className="error" role="alert">{error}</div>}
+      {!compact && import.meta.env.MODE === "development" && (
+        <section className="card">
+          <div className="eyebrow">DEVELOPER DIAGNOSTICS</div>
+          <p>Capture the active task’s seat-map viewport and matching canvas geometry. This local diagnostic is not uploaded.</p>
+          <button
+            className="secondary"
+            disabled={busy}
+            onClick={async () => {
+              const response = await run({ type: "CAPTURE_SEAT_MAP_DIAGNOSTICS" });
+              if (response?.ok && response.seatMapScreenshot) {
+                setSeatMapDiagnostic(response.seatMapScreenshot);
+              }
+            }}
+          >
+            Capture seat-map diagnostic
+          </button>
+          {seatMapDiagnostic && <SeatMapPreview screenshot={seatMapDiagnostic} seats={[]} />}
+          <p>Export the current seat-map inspection and a sanitized page-region HTML fixture.</p>
+          <button className="secondary" disabled={dumpingSnapshot} onClick={() => void dumpPageSnapshot()}>
+            {dumpingSnapshot ? "Exporting snapshot…" : "Dump page snapshot"}
+          </button>
+        </section>
+      )}
       {!state ? <p className="muted">Loading TaskPilot…</p> : (
         <>
           {!state.settings.apiKeysConfigured[state.settings.provider] && (
@@ -190,9 +400,19 @@ function TaskApp({ compact = false }: { compact?: boolean }) {
               <textarea id="instruction" rows={compact ? 3 : 5} maxLength={2000}
                 placeholder="Example: Find two tickets for a movie in Hyderabad tomorrow evening."
                 value={instruction} onChange={event => setInstruction(event.target.value)} />
+              <label className="consent-option">
+                <input type="checkbox" checked={screenshotConsent} onChange={event => setScreenshotConsent(event.target.checked)} />
+                <span>
+                  Allow relevant browser screenshots to be shared with {state.settings.provider === "gemini" ? "Google Gemini" : "OpenAI"} for this task.
+                  Screenshots and relevant booking context are transmitted to that provider only when this box is enabled. Off by default.
+                </span>
+              </label>
               <button className="primary" disabled={busy || !instruction.trim() || !state.settings.apiKeysConfigured[state.settings.provider]}
                 onClick={async () => {
-                  if (await run({ type: "START_TASK", instruction })) setInstruction("");
+                  if (await run({ type: "START_TASK", instruction, screenshotConsent })) {
+                    setInstruction("");
+                    setScreenshotConsent(false);
+                  }
                 }}>
                 Prepare request
               </button>

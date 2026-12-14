@@ -5,7 +5,7 @@ import { defineConfig } from "vite";
 
 const projectRoot = fileURLToPath(new URL(".", import.meta.url));
 const extensionRoot = resolve(projectRoot, "browser-extension");
-const outputDirectory = resolve(projectRoot, "dist");
+const outputDirectory = resolve(projectRoot, process.env.TASKPILOT_BUILD_OUT_DIR || "dist");
 
 export default defineConfig({
   root: extensionRoot,
@@ -23,7 +23,6 @@ export default defineConfig({
         sidepanel: resolve(extensionRoot, "sidepanel.html"),
         options: resolve(extensionRoot, "options.html"),
         "service-worker": resolve(extensionRoot, "src/background/service-worker.ts"),
-        content: resolve(extensionRoot, "src/content/content.ts"),
       },
       output: {
         entryFileNames: "[name].js",

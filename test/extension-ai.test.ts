@@ -32,6 +32,7 @@ test("sends structured requests to Gemini and normalizes its empty-value convent
               city: "Mahabubnagar",
               location: "",
               cinema: "",
+              language: "",
               date: "2026-12-09",
               timeStart: "",
               timeEnd: "",

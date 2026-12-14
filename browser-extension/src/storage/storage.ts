@@ -1,4 +1,5 @@
 import { DEFAULT_MODELS, DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY, TASK_STORAGE_KEY } from "../shared/defaults";
+import { AgentTaskCoreSchema, ScreenshotConsentSchema } from "../shared/agent-contracts";
 import { redactApiKeyFragments } from "../shared/redaction";
 import { BookingDefaultsSchema } from "../shared/schemas";
 import type { ApiProvider, ExtensionSettings, PublicExtensionSettings, TaskState } from "../shared/types";
@@ -80,7 +81,7 @@ export function publicSettings(settings: ExtensionSettings): PublicExtensionSett
 
 export async function readTask(): Promise<TaskState | undefined> {
   const stored = await chrome.storage.local.get(TASK_STORAGE_KEY);
-  const task = stored[TASK_STORAGE_KEY] as TaskState | undefined;
+  const task = normalizeStoredTask(stored[TASK_STORAGE_KEY]);
   if (!task) return undefined;
   const sanitized: TaskState = {
     ...task,
@@ -95,6 +96,27 @@ export async function readTask(): Promise<TaskState | undefined> {
   };
   if (JSON.stringify(task) !== JSON.stringify(sanitized)) await writeTask(sanitized);
   return sanitized;
+}
+
+export function normalizeStoredTask(value: unknown): TaskState | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Saved task state is invalid. Cancel it and start a new task.");
+  }
+  const raw = value as Record<string, unknown>;
+  const consent = ScreenshotConsentSchema.safeParse(raw.screenshotConsent);
+  const normalized = {
+    ...raw,
+    adapterId: typeof raw.adapterId === "string" && raw.adapterId ? raw.adapterId : "bookmyshow",
+    screenshotConsent: consent.success
+      ? consent.data
+      : { granted: false, recipient: null, grantedAt: null },
+  };
+  const parsed = AgentTaskCoreSchema.safeParse(normalized);
+  if (!parsed.success) {
+    throw new Error("Saved task state is invalid. Cancel it and start a new task.");
+  }
+  return normalized as TaskState;
 }
 
 export async function writeTask(task: TaskState) {

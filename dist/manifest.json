@@ -6,7 +6,9 @@
   "permissions": [
     "storage",
     "tabs",
-    "sidePanel"
+    "sidePanel",
+    "scripting",
+    "activeTab"
   ],
   "host_permissions": [
     "https://bookmyshow.com/*",
@@ -26,6 +28,9 @@
     "default_path": "sidepanel.html"
   },
   "options_page": "options.html",
+  "externally_connectable": {
+    "matches": ["http://127.0.0.1:5173/*"]
+  },
   "content_scripts": [
     {
       "matches": [

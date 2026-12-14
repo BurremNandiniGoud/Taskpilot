@@ -15,6 +15,8 @@ const ranges = {
 
 test("parses explicit time ranges, exact times, dayparts, and earliest availability", () => {
   assert.deepEqual(parseShowtimePreference("6–9 PM", ranges), { start: "18:00", end: "21:00" });
+  assert.deepEqual(parseShowtimePreference("on 2026-12-14 from 18:00\u201321:00", ranges),
+    { start: "18:00", end: "21:00" });
   assert.deepEqual(parseShowtimePreference("7:30pm", ranges), { start: "19:30", end: "19:30" });
   assert.deepEqual(parseShowtimePreference("evening", ranges), ranges.evening);
   assert.deepEqual(parseShowtimePreference("earliest", ranges), { start: "00:00", end: "23:59" });
@@ -35,6 +37,7 @@ test("asks for preferences the model inferred but the user did not state", () =>
     city: "Mahbubnagar",
     location: null,
     cinema: null,
+    language: null,
     date: "2026-12-10",
     timeRange: { start: "17:00", end: "22:00" },
     ticketCount: 2,

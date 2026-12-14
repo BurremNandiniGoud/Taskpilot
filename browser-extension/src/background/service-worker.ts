@@ -1,18 +1,19 @@
 import { testProviderConnection } from "../ai/api-client";
 import { BookingDefaultsSchema } from "../shared/schemas";
-import type { ExtensionMessage, ExtensionResponse } from "../shared/messages";
-import { publicSettings, readSettings, readTask, writeSettings } from "../storage/storage";
-import { isTrustedExtensionPage } from "./message-security";
 import {
-  answerRequirement,
-  approveTask,
-  cancelTask,
-  chooseDecisionOption,
-  continueTask,
-  focusTaskTab,
-  onBookingTabRemoved,
-  onBookingTabUpdated,
-  startTask,
+  parseExtensionMessage,
+  parseExternalExtensionMessage,
+  type ExtensionMessage,
+  type ExtensionResponse,
+} from "../shared/messages";
+import { publicSettings, readSettings, readTask, writeSettings } from "../storage/storage";
+import { getCurrentTaskAdapter, getTaskAdapter } from "./task-adapters";
+import { isTrustedExtensionPage, isTrustedWebAppSender } from "./message-security";
+import { inspectActiveTab } from "./browser-manager";
+import {
+  analyzeCurrentSeatMap,
+  approveSeatMapPlan,
+  captureSeatMapDiagnostics,
 } from "./task-manager";
 
 async function dispatch(message: ExtensionMessage): Promise<ExtensionResponse> {
@@ -38,19 +39,39 @@ async function dispatch(message: ExtensionMessage): Promise<ExtensionResponse> {
       return { ok: true };
     }
     case "START_TASK":
-      return { ok: true, task: await startTask(message.instruction) };
+      return {
+        ok: true,
+        task: await getTaskAdapter(message.adapterId || "bookmyshow")
+          .startTask(message.instruction, message.screenshotConsent === true),
+      };
+    case "OBSERVE_ACTIVE_TAB":
+      return { ok: true, observation: await inspectActiveTab() };
+    case "CAPTURE_SEAT_MAP_DIAGNOSTICS":
+      return { ok: true, seatMapScreenshot: await captureSeatMapDiagnostics() };
+    case "ANALYZE_SEAT_MAP": {
+      const result = await analyzeCurrentSeatMap(message.shareWithGemini);
+      return { ok: true, task: result.task, seatMapScreenshot: result.screenshot };
+    }
+    case "APPROVE_SEAT_MAP_PLAN":
+      return {
+        ok: true,
+        task: await approveSeatMapPlan(message.observationId, message.imageFingerprint),
+      };
     case "ANSWER_REQUIREMENT":
-      return { ok: true, task: await answerRequirement(message.answer) };
+      return { ok: true, task: await (await getCurrentTaskAdapter()).answerRequirement(message.answer) };
     case "APPROVE_TASK":
-      return { ok: true, task: await approveTask() };
+      return { ok: true, task: await (await getCurrentTaskAdapter()).approveTask() };
     case "CONTINUE_TASK":
-      return { ok: true, task: await continueTask() };
+      return { ok: true, task: await (await getCurrentTaskAdapter()).continueTask() };
     case "CHOOSE_OPTION":
-      return { ok: true, task: await chooseDecisionOption(message.optionId) };
+      return { ok: true, task: await (await getCurrentTaskAdapter()).chooseDecisionOption(message.optionId) };
     case "CANCEL_TASK":
-      return { ok: true, task: await cancelTask() };
+      return { ok: true, task: await (await getCurrentTaskAdapter()).cancelTask() };
     case "FOCUS_TAB":
-      await focusTaskTab();
+      await (await getCurrentTaskAdapter()).focusTaskTab();
+      return { ok: true };
+    case "OPEN_OPTIONS":
+      await chrome.runtime.openOptionsPage();
       return { ok: true };
     default: {
       const unreachable: never = message;
@@ -59,12 +80,37 @@ async function dispatch(message: ExtensionMessage): Promise<ExtensionResponse> {
   }
 }
 
-chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
   if (!isTrustedExtensionPage(sender, chrome.runtime.id)) {
     sendResponse({ ok: false, error: "This command is only available to TaskPilot extension pages." });
     return false;
   }
-  void dispatch(message).then(sendResponse).catch(error => {
+  const parsed = parseExtensionMessage(message);
+  if (!parsed) {
+    sendResponse({ ok: false, error: "The extension command is malformed or unsupported." });
+    return false;
+  }
+  void dispatch(parsed).then(sendResponse).catch(error => {
+    const response: ExtensionResponse = {
+      ok: false,
+      error: error instanceof Error ? error.message : "The extension command failed.",
+    };
+    sendResponse(response);
+  });
+  return true;
+});
+
+chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
+  if (!isTrustedWebAppSender(sender, chrome.runtime.id)) {
+    sendResponse({ ok: false, error: "External commands are only accepted from the TaskPilot local web app." });
+    return false;
+  }
+  const parsed = parseExternalExtensionMessage(message);
+  if (!parsed) {
+    sendResponse({ ok: false, error: "The external command is malformed or unsupported." });
+    return false;
+  }
+  void dispatch(parsed).then(sendResponse).catch(error => {
     const response: ExtensionResponse = {
       ok: false,
       error: error instanceof Error ? error.message : "The extension command failed.",
@@ -75,11 +121,17 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === "complete") void onBookingTabUpdated(tabId, changeInfo.status);
+  if (changeInfo.status === "complete") {
+    void readTask().then(task => {
+      if (task) return getTaskAdapter(task.adapterId).onTabUpdated?.(tabId, changeInfo.status!);
+    });
+  }
 });
 
 chrome.tabs.onRemoved.addListener(tabId => {
-  void onBookingTabRemoved(tabId);
+  void readTask().then(task => {
+    if (task) return getTaskAdapter(task.adapterId).onTabRemoved?.(tabId);
+  });
 });
 
 chrome.runtime.onInstalled.addListener(() => {

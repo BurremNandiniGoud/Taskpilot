@@ -1,3 +1,4 @@
+import { localDate } from "../shared/bookmyshow-route.js";
 import { BookingRequestSchema } from "../shared/schemas";
 import { redactApiKeyFragments } from "../shared/redaction";
 import type { ApiProvider, BookingRequest, ExtensionSettings } from "../shared/types";
@@ -10,6 +11,7 @@ const openAiRequestSchema = {
     city: { type: ["string", "null"] },
     location: { type: ["string", "null"] },
     cinema: { type: ["string", "null"] },
+    language: { type: ["string", "null"] },
     date: { type: ["string", "null"] },
     timeRange: {
       anyOf: [
@@ -26,7 +28,7 @@ const openAiRequestSchema = {
     seatCategory: { type: ["string", "null"] },
     maxTotal: { type: ["number", "null"] },
   },
-  required: ["movie", "city", "location", "cinema", "date", "timeRange", "ticketCount", "seatCategory", "maxTotal"],
+  required: ["movie", "city", "location", "cinema", "language", "date", "timeRange", "ticketCount", "seatCategory", "maxTotal"],
 };
 
 const geminiResponseSchema = {
@@ -36,6 +38,7 @@ const geminiResponseSchema = {
     city: { type: "STRING" },
     location: { type: "STRING" },
     cinema: { type: "STRING" },
+    language: { type: "STRING" },
     date: { type: "STRING" },
     timeStart: { type: "STRING" },
     timeEnd: { type: "STRING" },
@@ -44,7 +47,7 @@ const geminiResponseSchema = {
     maxTotal: { type: "NUMBER" },
   },
   required: [
-    "movie", "city", "location", "cinema", "date", "timeStart", "timeEnd",
+    "movie", "city", "location", "cinema", "language", "date", "timeStart", "timeEnd",
     "ticketCount", "seatCategory", "maxTotal",
   ],
 };
@@ -105,7 +108,7 @@ function systemInstruction(settings: ExtensionSettings, gemini = false) {
   const missingValues = gemini
     ? 'For unknown strings, use ""; for unknown ticketCount and maxTotal, use 0.'
     : "Return null for unknown values.";
-  return `Extract a BookMyShow booking request into the supplied JSON schema. Do not invent missing critical values: ${missingValues} If the user did not state a showtime range or seat category, leave those values unknown so TaskPilot can ask before opening BookMyShow. Convert relative dates using timezone ${settings.defaults.timezone}. For morning, afternoon, evening, or night, use these configured ranges: ${JSON.stringify(settings.defaults.timeOfDayRanges)}. Preserve explicit user constraints exactly. Never add paid extras.`;
+  return `Extract a BookMyShow booking request into the supplied JSON schema. Do not invent missing critical values: ${missingValues} If the user did not state a showtime range or seat category, leave those values unknown so TaskPilot can ask before opening BookMyShow. Use the requested destination city, including when switching from another city. Return dates as YYYY-MM-DD. Today is ${new Intl.DateTimeFormat("en-CA", { timeZone: settings.defaults.timezone }).format(new Date())}. Convert relative dates using timezone ${settings.defaults.timezone}. For morning, afternoon, evening, or night, use these configured ranges: ${JSON.stringify(settings.defaults.timeOfDayRanges)}. Preserve explicit user constraints exactly. Never add paid extras.`;
 }
 
 function normalizedText(value: unknown) {
@@ -129,6 +132,7 @@ function normalizeGeminiResponse(value: unknown) {
     city: normalizedText(fields.city),
     location: normalizedText(fields.location),
     cinema: normalizedText(fields.cinema),
+    language: normalizedText(fields.language),
     date: normalizedText(fields.date),
     timeRange: start && end ? { start, end } : null,
     ticketCount,
@@ -211,6 +215,10 @@ export async function parseBookingInstruction(
     decoded = JSON.parse(content);
   } catch {
     throw new Error(`${providerName(provider)} returned invalid JSON. No browser action was taken.`);
+  }
+  const explicit = instruction.match(/\b(day\s+after\s+tomorrow|tomorrow|today|\d{4}-\d\d-\d\d)\b/i);
+  if (explicit && decoded && typeof decoded === "object" && !Array.isArray(decoded)) {
+    decoded = { ...decoded, date: localDate(explicit[0], settings.defaults.timezone) || null };
   }
   return {
     request: parseStructuredRequest(decoded, provider),

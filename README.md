@@ -3,6 +3,9 @@
 ## Standalone Chrome extension
 1. Install the project dependencies with `npm install`.
 2. Run `npm run build`, then `npm test`.
+   To keep an existing `dist/` untouched during validation, set
+   `TASKPILOT_BUILD_OUT_DIR` to a new isolated output directory first; the build
+   and manifest tests use that directory.
 3. Open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**.
 4. Select the generated `dist/` folder (not the `browser-extension/` source folder, which contains unbundled TSX). This extension runs in Chrome and does not
    require the local dashboard, backend server, or a separately launched browser.
@@ -11,6 +14,17 @@
    and used only by the extension service worker.
 6. Enter a request in the popup or side panel. Review the parsed booking details and
    approve before TaskPilot opens BookMyShow.
+
+### Development-only page snapshot dump
+To capture a local fixture from a BookMyShow seat-map page, run
+`npm run build:extension:dev`, then reload the unpacked `dist/` extension in
+`chrome://extensions`. Open TaskPilot's side panel on the seat-map tab and choose
+**Dump page snapshot**. The command downloads a JSON inspector snapshot and a
+sanitized HTML page-region fixture. It removes scripts, links, form values and
+query strings, and masks emails, phone numbers and OTP-like text. The HTML scope
+uses the page's semantic `main` region when available, otherwise the body; inspect
+the fixture before sharing because other identifying page text may remain.
+Production builds do not include this command.
 
 The extension displays live task activity and can focus the BookMyShow tab. Before
 opening the site, it asks for a showtime range and seat category when they are missing.
@@ -25,6 +39,13 @@ asks you to review the show and seats and stops before checkout or payment.
 It stops after seat selection and before checkout or payment, and does not bypass
 CAPTCHA, queues, or access restrictions. The live BookMyShow showtime and seat-map
 flow has not been end-to-end verified.
+
+The extension also has a read-only observation path for the user-authorized active
+HTTP(S) tab, using temporary `activeTab` access rather than broad site permissions.
+Screenshot sharing consent is off by default, scoped to a task and the selected AI
+provider. The current build records that choice and includes a gated local capture
+helper, but screenshot capture is not connected to the task flow and no screenshots
+are uploaded to an AI provider yet.
 
 ## Legacy local prototype
 The local dashboard and backend remain available separately for development/testing.
