@@ -1,244 +1,165 @@
 # TaskPilot
 
-## Standalone Chrome extension
-1. Install the project dependencies with `npm install`.
-2. Run `npm run build`, then `npm test`.
-   To keep an existing `dist/` untouched during validation, set
-   `TASKPILOT_BUILD_OUT_DIR` to a new isolated output directory first; the build
-   and manifest tests use that directory.
-3. Open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**.
-4. Select the generated `dist/` folder (not the `browser-extension/` source folder, which contains unbundled TSX). This extension runs in Chrome and does not
-   require the local dashboard, backend server, or a separately launched browser.
-5. For AI assistance, open **Settings**, choose **Google Gemini** or **OpenAI**,
-   enter that provider's API key, and save it. The extension stores the keys
-   separately in trusted Chrome extension storage. You can prepare requests
-   locally without a key. Visual seat maps require Gemini and screenshot consent.
-6. Choose **Movie booking** or **Browser agent** in the popup or side panel.
-   Starting a movie task from the popup
-   or local dashboard opens **Movie booking** in the side panel. Review the
-   booking details and approve before TaskPilot opens BookMyShow.
+**A Chrome extension for movie booking assistance and everyday browser tasks.** Type or dictate a request, review the details in the side panel, and follow along as TaskPilot works in your current Chrome window.
 
-### Browser agent in your current window
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
+![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB)
+![Chrome](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)
+![Gemini](https://img.shields.io/badge/AI-Google%20Gemini-8E75B2)
+![OpenAI](https://img.shields.io/badge/AI-OpenAI-412991)
+![Vite](https://img.shields.io/badge/Vite-646CFF?logo=vite&logoColor=white)
 
-After updating, reload TaskPilot at `chrome://extensions` and refresh the local
-dashboard if you use it. Select **Browser agent** and enter “Open YouTube and
-play Python tutorials”. Click **Open in new tab** on the dashboard or **Run**
-in the extension. TaskPilot opens a new tab in the same window and shows
-progress in the side panel. Allow optional YouTube access if prompted. If the
-results open without playback, select **Allow YouTube and continue** in the
-panel or choose a video yourself.
+> **You control checkout.** TaskPilot asks for approval before opening BookMyShow for a booking. It verifies selected seats and hands control back to you for price review and payment.
 
-Explicit YouTube commands open a new tab. With YouTube already active, a
-follow-up such as “Search for Python lists” reuses that tab. To reopen the
-panel, select **Browser agent** and **Live panel** in the popup. These
-commands work without an API key. The dashboard labels tasks that still use
-the local Playwright browser **Run in separate browser**.
+[Quick start](#quick-start) · [Example commands](#example-commands) · [How it works](#how-it-works) · [Testing](#testing) · [Privacy and limits](#privacy-and-limits)
 
-Run `node --test test/browser-panel.test.mjs` after building to check the
-popup and dashboard with simulated YouTube results and playback.
+## Quick start
 
-### Movie booking and seat preferences
+Use **Node.js 22.13 or later**, npm and Google Chrome. Run these commands from the repository root.
 
-In **Movie booking**, enter a request such as “Book two Gold tickets for Idupu
-Kayitham in Hyderabad tomorrow evening in Telugu 2D with center seats.”
-TaskPilot collects missing details and
-asks where you want to sit after the ticket count. You can also include a choice
-in your request, such as “with center seats”, “in row G” or “seats G5 and G6”.
-Review the seat position separately from the ticket category before approving.
-For a late show, enter “9 PM to midnight”. TaskPilot also reads “9pm–12pm”
-as 21:00 through 23:59 on the selected booking date. A standalone “12 PM”
-still means noon. Check the full range in the review before approving.
-The live panel stays beside BookMyShow. If you close it, use **Live panel**
-in the popup to reopen it. If a popular city tile leaves the city picker open,
-TaskPilot searches once for the exact city and checks the resulting location
-before looking for the movie.
+```bash
+npm install
+npm run build
+```
 
-If the provider is busy or the connection drops, TaskPilot tries the same
-extraction up to three times. If it still cannot read the response, it prepares
-the request locally. A long provider cooldown skips the remaining attempts.
-Check the original wording and the extracted details before approval. When a
-previous extraction failed, the editor restores the saved instruction. Screenshot
-consent is separate for each new task.
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and select the generated **`dist/`** directory. The files in `browser-extension/` are the uncompiled source.
+3. Pin TaskPilot and open the popup. Choose **Movie booking** or **Browser agent**.
+4. To use a model, open **Settings**, select **Google Gemini** or **OpenAI**, enter your own API key and save. You can start with local text parsing and browser commands without a key.
 
-When you specify a cinema or area, TaskPilot checks the venue shown on the
-listing and in the booking header. With a total budget, it checks the visible
-category price times the ticket count before choosing seats. Check the final
-fees and taxes on BookMyShow before paying.
+After changing the extension code, rebuild it, click **Reload** on the extension card and refresh any affected tabs. Use **Live panel** in the popup to reopen the side panel.
 
-TaskPilot searches for the full movie title and waits for suggestions. If the
-full query returns no match, it can search by the first word while still
-requiring the exact title. A **Filling Fast** tier qualifies for a seat search.
-TaskPilot still has to verify adjacent seats in that tier.
+### Which features require a model?
 
-TaskPilot confirms the ticket count in the theatre’s popup first. If your
-category is missing or sold out, choose one of the available categories
-shown in the panel and select **Submit answer**. The prices shown are per
-ticket before fees. TaskPilot rechecks the category and your budget in the
-same tab before opening the map.
-
-With Gemini screenshot sharing enabled, choose **Approve and auto-select seats**
-in the extension to authorize verified seat clicks for this booking. Use
-**Continue and auto-select seats** to resume a paused booking. TaskPilot checks
-the movie, language, date, showtime and ticket count before selecting seats,
-then stops for review before checkout. The standard approval keeps the
-visual seat preview for your review. The dashboard cannot authorize these
-automatic clicks on your behalf.
-
-| Choice | How TaskPilot selects seats |
+| Feature | Requirement |
 | --- | --- |
-| Best available | Favors adjacent seats near the horizontal center and middle rows of the visible seating area. |
-| Center, Left, Right | Looks for the nearest available group to the center or chosen side of the map. |
-| Front, Back | Uses a visible screen marker to tell which rows are closest or farthest. |
-| Row G | Looks for a group in that row only. |
-| G5, G6 | Requires one adjacent seat number per ticket in the same row. |
+| Parse a supported booking request locally | No API key |
+| Extract booking details with a language model | A configured Gemini or OpenAI key |
+| Open sites, search YouTube or use supported Classroom commands in Chrome | No model key. Some actions need site permission |
+| Rank individually accessible HTML seat controls | Local TypeScript logic |
+| Analyse a visual seat map drawn on a canvas | Gemini key and screenshot consent for the current task |
 
-TaskPilot checks the dated booking header separately from alternative showtimes,
-selects the requested quantity if needed, and clicks **Select Seats** once.
-It checks clickable seats after each selection. For canvas maps, allowing Gemini
-screenshot sharing for the task starts a seat search automatically. Otherwise,
-open **Movie booking** in the side panel with BookMyShow active to give permission.
-If the map is awaiting analysis, **Select best available seats** authorizes
-TaskPilot to select the best verified group for the current ticket count,
-category and position. **Preview seats first** lets you review the group
-before clicking. Automatic selection requires high confidence and matching
-green seat outlines. TaskPilot checks the spacing between seats for aisles
-and verifies each click. If it cannot verify a match, it pauses for review.
-It stops before checkout and payment.
+## Example commands
 
-If rows are cut off, scroll down in BookMyShow until the category heading,
-row letters and seat numbers are visible together. Choose **Send new screenshot
-to Gemini** to check the new view. The new preview replaces the previous one.
-Only seats in the current view can be approved and clicked.
+### Movie booking
 
-If an older booking saved a screening format such as 2D as its price category,
-choose **Correct seat category and continue**. The extension checks the original
-request for the category or asks you to choose one in the same tab.
-If a seat click was not confirmed, choose **Recheck selected seats** with
-the map visible. This checks for already selected seats without any clicks.
-If the map is clear, choose **Select best available seats** for a fresh search.
+> Book two Gold tickets for Idupu Kayitham in Hyderabad tomorrow evening in Telugu 2D with centre seats.
 
-Run `node --test test/seat-category-browser.test.mjs` after building to check
-the unavailable Gold category, changed availability and a second screenshot
-after scrolling. Run `node --test test/seat-popup-browser.test.mjs` to exercise a
-resumed 6 PM booking with and without screenshot consent. Run
-`node --test test/best-seats-browser.test.mjs` to test a dense seating map,
-an unrelated invalid row and a seat that sells during selection. Run
-`node --import tsx --test test/booking-browser.test.mjs` for the full simulated
-booking with clickable seats.
+1. TaskPilot extracts the movie, city, language, format, date, time range, ticket count, category and seat preference. It asks for missing details one at a time.
+2. Review the summary. **Gold** is the ticket category. **Centre**, **row G** or **G5 and G6** describe where you want to sit.
+3. Approve the request. TaskPilot checks the city, movie, date and showtime against the page. It also checks a specified cinema or area when available.
+4. TaskPilot verifies the ticket quantity and category, looks for adjacent seats and checks the result after each selection. If the evidence is unclear, it pauses for review.
+5. Review the selected seats, final price, fees and taxes on BookMyShow. Complete checkout yourself.
 
-### Development-only page snapshot dump
-To capture a local fixture from a BookMyShow seat-map page, run
-`npm run build:extension:dev`, then reload the unpacked `dist/` extension in
-`chrome://extensions`. Open TaskPilot's side panel on the seat-map tab and choose
-**Dump page snapshot**. The command downloads a JSON inspector snapshot and a
-sanitized HTML page-region fixture. It removes scripts, links, form values and
-query strings, and masks emails, phone numbers and OTP-like text. The HTML scope
-uses the page's semantic `main` region when available, otherwise the body; inspect
-the fixture before sharing because other identifying page text may remain.
-Production builds do not include this command.
+For late shows, use an explicit range such as **9 PM to midnight**. If a place name is missed, try a labelled field such as **City: Mysuru**. Recognising a city does not guarantee that a screening is available.
 
-The extension displays live task activity and can focus the BookMyShow tab.
-It selects the earliest visible show within the requested time range.
-It recognizes BookMyShow city route codes such as `hyd`, remembers the verified city
-when later booking routes omit it, and pauses if a ticket, seat-map, or food route shows
-a date different from the requested date. On the optional food-and-beverages page, it
-asks you to review the show and seats and stops before checkout or payment.
-It stops after seat selection and before checkout or payment, and does not bypass
-CAPTCHA, queues, or access restrictions. The live BookMyShow showtime and seat-map
-flow has not been end-to-end verified.
+### Browser agent
 
-The extension also has a read-only observation path for the user-authorized active
-HTTP(S) tab, using temporary `activeTab` access rather than broad site permissions.
-Screenshot sharing is off by default and scoped to the task and provider.
-For consented Gemini seat analysis, TaskPilot reads the visible seat-map layers
-into a blank image. If the layers cannot be exported, the browser may require
-a click on the TaskPilot toolbar icon to authorize a screenshot. Only the map
-crop and booking context are sent to Gemini. The review image stays in memory.
+| Try saying or typing | Expected behaviour |
+| --- | --- |
+| “Open Google Classroom” | Open Classroom in your current browser session |
+| “Open YouTube and play Python tutorials” | Search for a matching video and check whether playback advances |
+| “Search for Python lists” with YouTube active | Reuse the active YouTube tab and show results |
 
-## Voice input
+Choose **Run** in the extension. Explicit YouTube commands open a new tab. If playback needs additional access, choose **Allow YouTube and continue** or select a result yourself.
 
-Select **Dictate** in the extension or local dashboard and allow microphone
-access. Wait for **Listening**, speak in English, then pause or select **Stop**.
-TaskPilot uses English (India) and retries in English (US) if the browser
-reports that the first locale is unsupported.
+### Voice input
 
-Try “Open Google Classroom” or “Open python dot org” in **Browser agent**. You can
-also dictate movie requests and answers such as “two tickets” or “IMAX three D”.
-The movie's language is a separate booking choice.
+Select **Dictate**, allow microphone access and wait for **Listening**. Speak in English, then pause or select **Stop**. Review the transcript before submitting. Use **Discard** or Escape to cancel. The browser tries English (India) first and can fall back to English (US). You can still request a screening in another language.
 
-With YouTube active, try “Search for Butta Bomma song and play it” in the
-side panel and select **Run**. From another site, say “Play Butta Bomma song
-on YouTube”. Allow the optional YouTube permission if prompted. TaskPilot
-checks the matching video and confirms that playback advances. If you decline,
-you can still choose a video in the search results. A plain “Search for Butta
-Bomma song” leaves the results open for you.
+## How it works
 
-Review the text before submitting. Dictation inserts at the cursor or replaces
-a selection. A ticket count or screening format replaces the whole answer.
-**Discard** or Escape cancels dictation. If the speech service cuts out during
-a prompt, **Use partial text** lets you keep the preview and finish typing.
+```mermaid
+flowchart TD
+    UI[React popup and side panel] --> Worker[Manifest V3 service worker]
+    Worker <--> Storage[Chrome storage]
+    Worker --> Parser[Local booking parser]
+    Worker --> Model[Optional Gemini or OpenAI extraction]
+    Parser --> Review[Validate and review details]
+    Model --> Review
+    Review -->|User approves| Page[BookMyShow content script]
+    Page --> DOM[HTML seat controls]
+    Page -->|Consent| Vision[Visible canvas image and Gemini]
+    DOM --> Rank[Rank adjacent seats]
+    Vision --> Rank
+    Rank --> Check[Verify selection and return control]
+    Worker --> Tabs[Current-window browser commands]
+```
 
-The browser's speech service may process audio online. TaskPilot does not store
-audio or send it to its server. If the extension cannot get permission, open
-**Settings** and choose **Allow microphone access**. If speech recognition is
-unavailable, type as usual or focus a text field and press **Win + H** on Windows.
+The extension uses **React, TypeScript, Vite and Chrome Manifest V3**. The service worker saves task progress in Chrome storage. Content scripts read the live page and perform supported actions. The controller checks the result before continuing.
 
-Run `node --test test/voice-browser.test.mjs` after building to check the
-extension and dashboard with simulated speech events in Playwright Chromium.
+### Booking instructions
 
-## Legacy local prototype
-The local dashboard and backend remain available separately for development/testing.
-They are not required by the standalone extension.
+The local parser recognises common wording, dates, ticket quantities and city aliases. When a provider is configured, TaskPilot requests structured fields and validates the response with Zod. Local rules reconcile those fields with explicit preferences. Eligible temporary failures can trigger up to three HTTP attempts, followed by local preparation for recoverable text errors.
 
-### Run on Windows
-1. Install Node.js 24 LTS (22.13+ works).
-2. Create a Google AI Gemini API key and enable Gemini API access.
-3. Double-click `start.bat`. Set `GEMINI_API_KEY` in `.env` when Notepad opens.
-   Open http://127.0.0.1:5173 (refresh if it opened early).
-4. Try: `Book 2 Gold tickets for Sky Harbour at 7 PM today, under ₹800.`
-   The bundled demo site should end in a handoff at "Proceed to pay".
+### Seat selection
 
-Tests: `npm test`
+| HTML controls | Canvas maps |
+| --- | --- |
+| Read labels and availability from individual controls. | Capture the visible seat-map region with consent. |
+| Group eligible seats by row and slide a window of the requested size over consecutive seat numbers. | Use iterative depth-first search to find connected green outlines. Gemini helps interpret labels, categories and candidate groups. |
+| Rank groups by row and seat position, then apply the requested preference. | Check spacing and availability, then rank eligible groups by weighted horizontal and vertical distance. |
+| Recheck selected labels after each click. | Compare images locally where possible. Additional Gemini requests may be needed for verification. |
 
-Gemini retries transient overload/network failures up to six attempts with capped,
-jittered backoff. If Gemini returns an invalid decision, TaskPilot reports the validation
-problem and offers **Retry Gemini**; the current page is re-inspected without replaying
-the previous browser action.
+A visible crop may exclude off-screen rows. If the map is cut off, scroll to another section and request a fresh analysis. Each view is evaluated separately. The extension cannot guarantee the best group across unseen sections.
 
-Task requirements and progress are stored with the task. TaskPilot asks for missing
-movie, city, date, and ticket count; it asks for a budget only when the instruction
-requests a limit but omits its amount. Optional time and seat preferences use the
-central defaults in `server/booking-defaults.ts` (17:00-22:00, Gold, adjacent seats).
-Change the available defaults from the dashboard's **Settings** panel; they persist in
-the local TaskPilot database and are not uploaded with the source repository.
-When the page presents structured show candidates, TaskPilot filters by availability
-and budget, ranks suitable options locally, and asks you to choose only when the leading
-options are tied. The dashboard includes recorded decisions and execution metrics.
-Gemini still analyzes the inspected page to propose actions; the local ranking applies
-only after show candidates have been extracted.
+## Optional local dashboard
 
-The older local dashboard/browser-connector path is separate from the standalone
-extension. The generated `dist/` package does not connect to `127.0.0.1` or the legacy
-Gemini backend.
+The standalone extension runs without a dashboard, local server or separately launched browser. For development, the repository also includes a React dashboard and a Node.js server using Express and Socket.IO.
 
-## Using a real site
-Set `START_URL` and `ALLOWED_HOSTS` (e.g. `example.com`) in `.env`. Read the site's terms first.
-Do not use it where automation is prohibited.
+```bash
+npx playwright install chromium
+npm run dev
+```
 
-## Differences from the blueprint
-- Flat folders instead of apps/ and packages/.
-- Built-in `node:sqlite` instead of better-sqlite3.
-- Actions target numbered elements rather than role/name.
-- Booking requirements are extracted locally from common natural-language and labelled request formats.
-- Not included: website-specific adapter, screenshot preview, task history screen, clear-data button
-  (delete `data/` and `.taskpilot-browser-profile/`).
+Open [the local dashboard](http://127.0.0.1:5173). The server uses port 3001. Use **Open in new tab** for supported extension commands or **Run in separate browser** for managed automation. The latter uses Playwright Chromium with a separate session. The managed agent exposes four MCP browser tools for opening, searching, following results and playing videos.
 
-## Safety limits
-Payment and secret-field blocking is keyword and field-type based, so it can miss unusual controls
-(icon-only buttons, payment iframes). Watch the browser, especially on a new site.
+For local server configuration, consult [`.env.example`](.env.example). Keep credentials in a private `.env` file. Extension keys are configured separately in **Settings**.
 
-## Gemini use, cost and privacy
-Each agent step is a Gemini API call. `GEMINI_MODEL=gemini-3.5-flash-lite` is the default.
-Your request, answers and visible page text
-are sent to Gemini (only emails and long numbers are masked in page text), so avoid pages
-showing personal details. Never share or commit `.env`.
+## Project structure
+
+| Path | Purpose |
+| --- | --- |
+| [browser-extension/](browser-extension/) | Extension manifest, React views, service worker, content scripts, parsers and seat analysis |
+| [server/](server/) | Local server and managed browser automation |
+| [web/](web/) | Optional dashboard |
+| [test/](test/) | Unit tests and browser scenarios |
+| [demo/](demo/) | Demo resources |
+| `dist/` | Generated extension that Chrome loads |
+
+## Testing
+
+```bash
+npm run typecheck
+npm test
+```
+
+The npm test script rebuilds the extension through `pretest`. To preserve an existing `dist/`, set `TASKPILOT_BUILD_OUT_DIR` to a separate output directory before running validation.
+
+For selected browser scenarios, build the extension and install Playwright Chromium first.
+
+```bash
+npm run build
+npx playwright install chromium
+node --test test/browser-panel.test.mjs
+node --test test/voice-browser.test.mjs
+node --test test/seat-category-browser.test.mjs
+node --test test/seat-popup-browser.test.mjs
+node --test test/best-seats-browser.test.mjs
+node --import tsx --test test/booking-browser.test.mjs
+```
+
+The dense seat-map test draws **15 rows × 30 seats** on a synthetic canvas. It uses mocked model responses to test how local checks handle inconsistent labels, sold seats and candidate ranking. This test measures behaviour on a controlled layout. It does not establish live Gemini accuracy or confirm a ticket purchase.
+
+## Privacy and limits
+
+- Review extracted details before approving. Unfamiliar city names and implied quantities such as “my friend and I” may require clarification.
+- Model-assisted text extraction sends booking details to the selected provider. Visual analysis sends a cropped image to Gemini with task-specific consent. Check the visible region for personal information before sharing it. Provider charges may apply.
+- Keep API keys, local profiles, screenshots and private diagnostic exports out of version control. Never commit `.env`.
+- Availability can change between observation and selection. If the site changes layout, requires login or rejects an action, inspect the current tab and take over when prompted.
+- The extension checks visible base prices against a supplied budget where possible. Final charges may include additional fees.
+- Use automation only where permitted by the site. No payment is submitted by TaskPilot.
+
+### Development diagnostics
+
+For local troubleshooting, run `npm run build:extension:dev` and reload the unpacked extension. Treat page snapshots as sensitive. Inspect and redact them before sharing. Return to the standard build with `npm run build` and reload the extension when finished.
