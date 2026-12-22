@@ -5,6 +5,7 @@ import {
 } from "../shared/agent-contracts";
 import {
   prioritizeSeatSetupControls,
+  parseSeatLabel,
   selectionStateFromSignals,
 } from "../shared/seat-selection";
 import { canvasGeometryFingerprint, isViewportPointInsideRegion } from "../shared/seat-map-geometry";
@@ -16,7 +17,7 @@ import {
   redactFixtureText,
   sanitizeSnapshotForDump,
 } from "./snapshot-dump";
-import { observeCanvasGeometry } from "./canvas-observation";
+import { observeCanvasGeometry, visibleSeatMapImage } from "./canvas-observation";
 
 import { movieFormats } from "../shared/booking-preferences";
 import { controlMinutes, listingState } from "../shared/showtime-selection";
@@ -59,6 +60,10 @@ function formatPicker() {
   return options;
 }
 
+// The popular-city grid can remain visible while suggestions load. A tile
+// already on screen when we typed is not a new search result.
+const citiesBeforeSearch = new WeakMap<HTMLElement, string>();
+
 function cityPicker() {
   const input = [...document.querySelectorAll<HTMLInputElement>("input")].find(el =>
     /search.*(?:city|location|region)/i.test([el.placeholder, el.getAttribute("aria-label"), el.title].join(" ")) &&
@@ -74,10 +79,12 @@ function cityPicker() {
   if (root && root !== document.body) {
     for (const el of root.querySelectorAll<HTMLElement>("li,button,a,[role=option],[role=button],p,span,div,img[alt]")) {
       if (el.contains(input) || el.childElementCount > 5 || !isVisible(el)) continue;
-      const text = (el.innerText || el.getAttribute("alt") || el.getAttribute("aria-label") || "").trim();
+      const text = (el.innerText || el.getAttribute("alt") || el.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ");
       if (!/^[a-z][a-z .,'()-]{1,79}$/i.test(text) ||
           /^(detect my location|popular cities|view all cities)$/i.test(text)) continue;
-      const target = el.closest<HTMLElement>("li,button,a,[role=option],[role=button]") || el;
+      // A list item can just lay out the tile. Click inside it so that the
+      // event reaches the nested handler as well as any delegated listener.
+      const target = el.closest<HTMLElement>("button,a,[role=option],[role=button]") || el;
       if (root.contains(target) && !target.contains(input) && !target.closest('[aria-disabled=true],[disabled]')) {
         options.add(target);
       }
@@ -89,7 +96,72 @@ function cityPicker() {
       if (options.has(parent) && parent.innerText.trim() === option.innerText.trim()) options.delete(parent);
     }
   }
+  if (input.value) {
+    for (const option of options) {
+      if (citiesBeforeSearch.get(option) === cityOptionName(option)) options.delete(option);
+    }
+  }
   return { input, options };
+}
+
+function cityOptionName(element: HTMLElement) {
+  return safeText(element.innerText || element.getAttribute("alt") || labelOf(element)).trim().slice(0, 160);
+}
+
+function clickCityOption(element: HTMLElement) {
+  // Autocomplete results may select on press, before the input loses focus.
+  const rect = element.getBoundingClientRect();
+  const point = { bubbles: true, cancelable: true, view: window, detail: 1,
+    clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+    if (!element.isConnected || !isVisible(element)) return;
+    const init = { ...point, buttons: type.endsWith("down") ? 1 : 0 };
+    element.dispatchEvent(type.startsWith("pointer")
+      ? new PointerEvent(type, { ...init, pointerType: "mouse", isPrimary: true })
+      : new MouseEvent(type, init));
+  }
+}
+
+// BookMyShow uses a styled text prompt on the home page. The real input and
+// suggestions can appear in a portal after hundreds of unrelated controls.
+function movieElements() {
+  const controls = new Map<HTMLElement, NonNullable<PageControl["movieControl"]>>();
+  const prompt = /^search(?: for)? (?:movies?|films?)\b/i;
+  const field = [...document.querySelectorAll<HTMLInputElement>("input")].find(el =>
+    isVisible(el) && !isSensitive(el) && !el.disabled &&
+    [el.placeholder, el.getAttribute("aria-label"), el.title].some(label =>
+      label && (prompt.test(label) || /^search$/i.test(label.trim()) &&
+        (el.type === "search" || !!el.closest('[role=dialog],[role=search]') || location.pathname.includes("/search")))));
+  if (field) controls.set(field, field.readOnly ? "open" : "input");
+  for (const el of document.querySelectorAll<HTMLElement>("button,[role=button],span,div,p,[aria-label]")) {
+    if (el.childElementCount > 3 || (el.textContent?.length || 0) > 120 || el.contains(field || null)) continue;
+    const text = (el.getAttribute("aria-label") || el.textContent || "").trim();
+    const kind = /^book tickets$/i.test(text) ? "tickets" :
+      !field && prompt.test(text) ? "open" : undefined;
+    if (!kind || !isVisible(el) || el.closest("[disabled],[aria-disabled=true]")) continue;
+    const target = el.closest<HTMLElement>("button,a,[role=button]") || el;
+    if (!interactiveOf(target) && !target.parentElement?.onclick && kind !== "open") continue;
+    // Click a label inside the handler instead of a surrounding layout div.
+    for (const [other, type] of controls) {
+      if (kind === type && other.contains(target)) controls.delete(other);
+    }
+    controls.set(target, kind);
+  }
+  if (field && !field.readOnly && field.value.trim()) {
+    const root = field.closest("dialog,[role=dialog],[aria-modal=true]") || document;
+    for (const el of root.querySelectorAll<HTMLElement>('li,[role=option],[role=listbox] > *,[data-testid*="search-result" i],div,span')) {
+      if (el.closest("a,[disabled],[aria-disabled=true]") || el.contains(field) ||
+          !el.textContent?.trim() || el.textContent.length > 160 || !isVisible(el)) continue;
+      const row = el.closest<HTMLElement>('li,[role=option],[role=listbox] > *,[data-testid*="search-result" i]') || el;
+      if (!row.matches('li,[role=option],[role=listbox] > *') && !interactiveOf(row)) continue;
+      if (row.querySelector("a") || row.contains(field) || !isVisible(row)) continue;
+      const label = row.innerText.trim();
+      if (label.length > 160 || /\b(events?|plays?|venues?|cinemas?|sports?|activities)\b/i.test(label)) continue;
+      if (root !== document || row.matches('[role=option]') || row.closest('[role=listbox]') ||
+          /\bmovies?\b/i.test(label) || location.pathname.includes("/search")) controls.set(row, "result");
+    }
+  }
+  return controls;
 }
 
 function bookingElements(listing: boolean, anchor: string) {
@@ -117,6 +189,7 @@ const PAYMENT = /\b(pay|payment|pay ?now|checkout|place order|confirm (and )?(bu
 const BLOCKED = /(you have been blocked|captcha|i.?m not a robot|robot verification|cloudflare|virtual queue|you.?re in a queue|too many requests|rate limit|access denied|bot detected|automated traffic|blocked by robot)/i;
 const allowedHost = (host: string) => host === "bookmyshow.com" || host.endsWith(".bookmyshow.com");
 let latestControls: HTMLElement[] = [];
+let latestCityPicker: ReturnType<typeof cityPicker>;
 let observationSequence = 0;
 
 function nextObservationId() {
@@ -151,11 +224,14 @@ function labelOf(element: HTMLElement) {
 }
 
 function selectionStateOf(element: HTMLElement) {
+  if (element instanceof HTMLInputElement && element.type === "radio") {
+    return element.checked ? "selected" : "unselected";
+  }
   return selectionStateFromSignals(
-    element.getAttribute("aria-selected"),
+    element.getAttribute("aria-selected") ?? element.getAttribute("data-selected"),
     element.getAttribute("aria-pressed"),
     element.getAttribute("aria-checked"),
-    element.getAttribute("class") || "",
+    [element.className, element.dataset.state].join(" "),
     element.getAttribute("aria-current"),
   );
 }
@@ -170,8 +246,26 @@ function availabilityOf(element: HTMLElement, stateText: string, disabled: boole
 
 function interactiveOf(element: HTMLElement) {
   return element.matches("a,button,input,select,textarea,[role=button],[role=option],[role=radio],[role=tab],[role=slider],[role=spinbutton]") ||
-    element.tabIndex >= 0 ||
+    element.tabIndex >= 0 || typeof element.onclick === "function" ||
     getComputedStyle(element).cursor === "pointer";
+}
+
+// The quantity picker can be a portal made entirely of styled divs. Only
+// collect number chips inside it, never seat numbers from the map behind it.
+function ticketPicker() {
+  const heading = [...document.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,p,span,div,[role=heading]")]
+    .find(el => el.childElementCount < 3 && /^how many (?:seats|tickets)\s*\??$/i.test(el.textContent?.trim() || "") && isVisible(el));
+  let root = heading?.parentElement;
+  while (root && root !== document.body) {
+    if (/\b(?:select|choose) (?:your )?seats\b/i.test(root.innerText)) {
+      const chips = [...root.querySelectorAll<HTMLElement>("div,span,li,p,label")]
+        .filter(el => /^(?:[1-9]|10|(?:select|choose) (?:your )?seats)$/i.test(el.innerText?.trim()) &&
+          isVisible(el) && interactiveOf(el) && !el.closest(nativeControl) &&
+          !el.matches("[disabled],[aria-disabled=true]"));
+      return { root, chips: chips.filter(el => !chips.some(other => other !== el && other.contains(el))) };
+    }
+    root = root.parentElement;
+  }
 }
 
 function controlOf(element: HTMLElement, id: number): PageControl {
@@ -231,7 +325,11 @@ function observe(): PageSnapshot {
   const url = location.href;
   const title = safeText(document.title || "");
   const bodyText = document.body?.innerText || "";
-  const text = safeText(bodyText.slice(0, 6000));
+  const quantityPopup = /how many (?:seats|tickets)/i.test(bodyText) && isBookMyShowSeatLayoutRoute(url)
+    ? ticketPicker() : undefined;
+  const text = safeText(quantityPopup && bodyText.length > 6000
+    ? bodyText.slice(0, 4000) + "\n" + quantityPopup.root.innerText.slice(0, 1999)
+    : bodyText.slice(0, 6000));
   const blocked = BLOCKED.test(`${title}\n${text}`);
   const seatMapVisible = location.pathname.includes("/buytickets/") ||
     location.pathname.includes("/seat-layout/") ||
@@ -242,6 +340,7 @@ function observe(): PageSnapshot {
   latestControls = [];
   let picker: ReturnType<typeof cityPicker>;
   let formats: ReturnType<typeof formatPicker>;
+  let movies: ReturnType<typeof movieElements> | undefined;
   const listing = location.pathname.includes("/buytickets/");
   const anchor = bookMyShowRouteDate(url) || new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
   const headings = [...document.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6,[role=heading]")]
@@ -262,23 +361,35 @@ function observe(): PageSnapshot {
         getComputedStyle(element).cursor === "pointer" ||
         element.tabIndex >= 0,
       );
+    if (!quantityPopup && isBookMyShowSeatLayoutRoute(url)) {
+      // The edit quantity button can be a styled div containing a pencil icon.
+      const edit = [...document.querySelectorAll<HTMLElement>("div,span")]
+        .find(el => !el.closest(nativeControl) && /^(?:10|[1-9])\s+tickets?$/i.test(el.textContent?.trim() || "") &&
+          isVisible(el) && interactiveOf(el));
+      if (edit && !candidates.includes(edit)) candidates.push(edit);
+    }
     if (!seatMapVisible || listing && !/how many seats|select (your )?seats/i.test(bodyText)) {
       picker = cityPicker();
       if (!picker && /select language and format/i.test(bodyText)) formats = formatPicker();
-      const extra = picker ? [picker.input, ...picker.options] :
-        formats ? [...formats.keys()] : bookingElements(listing, anchor);
-      latestControls = [...new Set([...extra, ...candidates])].slice(0, listing ? 1200 : 200);
+      if (!picker && !formats && !listing) movies = movieElements();
+      const links = movies ? candidates.filter(el => el.matches('a[href*="/movies/"]')) : [];
+      // While the picker is open, exclude controls on the obscured page.
+      latestControls = (picker ? [picker.input, ...picker.options] :
+        [...new Set([...(formats ? formats.keys() : bookingElements(listing, anchor)),
+          ...(movies?.keys() || []), ...links, ...candidates])]).slice(0, listing ? 1200 : 200);
     } else latestControls = prioritizeSeatSetupControls(
-      candidates,
+      quantityPopup ? [...new Set([...quantityPopup.chips, ...candidates.filter(el =>
+        quantityPopup.root.contains(el) || /^\d{1,2}\s+tickets?$/i.test(labelOf(el)))])] : candidates,
       (element, index) => controlOf(element, index),
       seatMapVisible ? 1200 : 200,
     );
   }
 
+  latestCityPicker = picker;
   const controls: PageControl[] = latestControls.map((element, id) => {
     const cityOption = picker?.options.has(element);
     const name = element === picker?.input ? "Search for your city" :
-      cityOption ? safeText(element.innerText || element.getAttribute("alt") || labelOf(element)).trim().slice(0, 160) :
+      cityOption ? cityOptionName(element) :
       labelOf(element);
     const text = safeText((element.innerText || element.textContent || "").replace(/\s+/g, " "))
       .trim()
@@ -300,8 +411,12 @@ function observe(): PageSnapshot {
       /\b(booked|sold|occupied|unavailable|reserved|blocked)\b/i.test(stateText);
     const row = listing ? element.closest("[data-venue-name],.venue-info,.venue-row,[data-venue-id],li.list") : null;
     const venue = row?.getAttribute("data-venue-name") || row?.querySelector<HTMLElement>(".venue-name,.cinema-name,[data-testid=venue-name]")?.innerText;
+    const rect = seatMapVisible && !listing && parseSeatLabel(name) ? element.getBoundingClientRect() : undefined;
     return {
+      seatX: rect ? rect.left + rect.width/2 : undefined,
+      seatY: rect ? rect.top + rect.height/2 : undefined,
       formatLanguage: formats?.get(element),
+      movieControl: movies?.get(element),
       cityLabel: !picker && (element.matches(citySelector) || !!element.closest("#common-header-region")),
       bookingDate: listing ? calendarDate(element.dataset.date || text, anchor) || calendarDate(name, anchor) : undefined,
       venue: venue ? safeText(venue).trim().slice(0, 160) : undefined,
@@ -314,14 +429,24 @@ function observe(): PageSnapshot {
       selected: selectionState === "selected",
       selectionState,
       availability: availabilityOf(element, stateText, disabled),
-      interactive: element.matches("a,button,input,select,textarea,[role=button],[role=option],[role=radio],[role=slider],[role=spinbutton]") ||
-        element.tabIndex >= 0 ||
-        getComputedStyle(element).cursor === "pointer" || element.matches("[role=tab]"),
+      interactive: interactiveOf(element),
       value: rawValue && /^\d{1,2}$/.test(rawValue) ? rawValue : undefined,
       href: element instanceof HTMLAnchorElement ? safeObservationHref(element.href) : undefined,
       inputType: input instanceof HTMLInputElement ? input.type : undefined,
     };
   });
+  const seats = controls.filter(c=>c.seatY !== undefined);
+  if (seats.length) {
+    const screens = [...document.querySelectorAll<HTMLElement>(
+      '[class*="screen" i], [aria-label*="screen" i], [data-testid*="screen" i], [alt*="screen" i]'
+    )].filter(el=>isVisible(el) && /^(?:all eyes (?:this way|here)|screen(?: this way)?)$/i.test(labelOf(el).trim()));
+    if (screens.length === 1) {
+      const rect = screens[0].getBoundingClientRect();
+      const edge = seats.every(s=>s.seatY! > rect.bottom) ? "top" :
+        seats.every(s=>s.seatY! < rect.top) ? "bottom" : undefined;
+      for (const seat of seats) seat.screenEdge = edge;
+    }
+  }
   return {
     documentId,
     formatPicker: !!formats,
@@ -464,7 +589,9 @@ function performAction(action: BrowserAction) {
     if (PAYMENT.test(`${control.name} ${control.href || ""}`)) {
       throw new Error("Payment and final purchase controls are blocked.");
     }
-    element.click();
+    if (latestCityPicker?.options.has(element)) {
+      clickCityOption(element);
+    } else element.click();
     return;
   }
   if (action.kind === "setRange") {
@@ -490,6 +617,11 @@ function performAction(action: BrowserAction) {
     throw new Error("Only a visible, non-sensitive text field can be filled.");
   }
   const input = element as HTMLInputElement | HTMLTextAreaElement;
+  if (input === latestCityPicker?.input) {
+    for (const option of latestCityPicker.options) {
+      citiesBeforeSearch.set(option, cityOptionName(option));
+    }
+  }
   input.focus();
   const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   const valueSetter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
@@ -564,6 +696,20 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   if (message?.type === "TASKPILOT_OBSERVE") {
     sendResponse(observe());
+    return false;
+  }
+  if (message?.type === "TASKPILOT_SEAT_IMAGE") {
+    try {
+      const page = observe();
+      if (!allowedDestination(page.url) || page.url !== message.expectedUrl ||
+          !isBookMyShowSeatLayoutRoute(page.url) || page.blocked || page.sensitiveFields ||
+          !page.canvasGeometry || /how many (?:seats|tickets)/i.test(page.text)) {
+        throw new Error("The BookMyShow seat map is not ready for analysis.");
+      }
+      sendResponse({dataUrl: visibleSeatMapImage(page.canvasGeometry, isVisible)});
+    } catch (error) {
+      sendResponse({error: error instanceof Error ? error.message : "The seat map could not be read."});
+    }
     return false;
   }
   if (message?.type === "TASKPILOT_OBSERVE_GENERIC") {

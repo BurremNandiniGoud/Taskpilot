@@ -1,10 +1,13 @@
 import { parseBookingInstruction } from "../ai/api-client";
+import { ModelUnavailable } from "../ai/model-request";
+import { prepareBookingRequest } from "../shared/booking-instruction";
 import {
   analyzeSeatMapWithGemini,
   chooseAdjacentSeats,
+  readVisibleSeatBoxes,
 } from "../ai/seat-map-vision";
+import { matchingBox } from "../ai/seat-grid";
 import {
-  requestedCity,
   bookMyShowCityMatches,
   bookMyShowRouteCityKey,
   bookMyShowCityKey,
@@ -16,11 +19,10 @@ import {
   isScreenshotPointInsideRegion,
   screenshotPointToViewport,
 } from "../shared/seat-map-geometry";
-import { findExactMovieLinks } from "../shared/movie-matching";
+import { bookingMovieTitle, findExactMovieLinks, matchesMovieResult, movieRoute, sameMovie } from "../shared/movie-matching";
 import {
   bookMyShowRouteDate,
   localDate,
-  calendarDate,
   isBookMyShowFoodAndBeveragesRoute,
   isBookMyShowSeatLayoutRoute,
 } from "../shared/bookmyshow-route";
@@ -38,15 +40,19 @@ import { dispatchBookMyShowSeatClick } from "./seat-map-input";
 import {
   clickSeatSetupContinueOnce,
   isSeatMapReadyAfterSetup,
+  hasSeatButtons,
 } from "./seat-setup-transition";
 import { readSettings, readTask, writeSettings, writeTask } from "../storage/storage";
 import {
   movieFormats,
-  normalizeExplicitPreferences,
+  explicitTicketCount,
+  statedSeatCategory,
+  validSeatCategory,
   parseShowtimePreference,
 } from "../shared/booking-preferences";
-import { controlMinutes, findShowtimeOptions, listingState } from "../shared/showtime-selection";
+import { confirmedBookingShow, controlMinutes, findShowtimeOptions, listingState, matchesRequestedVenue, matchesSeatVenue, matchingSeatHeader } from "../shared/showtime-selection";
 import {
+  availableSeatCategories,
   findBestAdjacentSeatBlock,
   findSeatCountControl,
   findSeatCountRangeControl,
@@ -54,11 +60,14 @@ import {
   findSeatSetupContinueControl,
   diagnoseSeatSetup,
   getSeatCategoryAvailability,
+  seatCategoryPrice,
   getSeatCategoryState,
   isSeatSetupPicker,
   parseSeatLabel,
+  popupSeatCounts,
   requestedSeatCountSatisfied,
   selectedSeatCount,
+  ticketSummaryCount,
   selectedSeatLabels,
 } from "../shared/seat-selection";
 import type {
@@ -71,23 +80,26 @@ import type {
   TaskState,
   TaskStatus,
 } from "../shared/types";
-import type { SeatMapScreenshot } from "../shared/agent-contracts";
+import type { SeatMapProposal, SeatMapScreenshot } from "../shared/agent-contracts";
+
+import { explicitSeatPosition, parseSeatPosition } from "../shared/seat-position";
 
 const advancingTabs = new Set<number>();
 const criticalFields: RequirementField[] = [
-  "movie", "city", "language", "format", "date", "ticketCount", "timeRange", "seatCategory",
+  "movie", "city", "language", "format", "date", "ticketCount", "seatPosition", "timeRange", "seatCategory",
 ];
-function questionFor(field: RequirementField, defaults: Awaited<ReturnType<typeof readSettings>>["defaults"]) {
+function questionFor(field: RequirementField) {
   if (field === "movie") return "Which movie should I look for?";
   if (field === "city") return "Which city should I search in?";
   if (field === "language") return "Which language would you like to watch the movie in?";
   if (field === "format") return "Which screening format would you like, such as 2D or 3D?";
   if (field === "date") return "What date should I book? You can say today, tomorrow, or enter YYYY-MM-DD.";
   if (field === "ticketCount") return "How many tickets do you need?";
+  if (field === "seatPosition") return "Where would you like to sit? Choose a position, a row (Row G), or one exact seat per ticket (G5, G6). Seats must be together.";
   if (field === "timeRange") {
     return "What showtime range should I use (for example 6–9 PM or evening)? I’ll choose the earliest available show within it.";
   }
-  return `Which seat category do you want? Your saved default is ${defaults.defaultSeatCategory}; enter that or another category. I’ll choose adjacent available seats.`;
+  return "Which seat category should I use? Choose a ticket price category such as Gold, Silver or Sofa. The screening format is separate.";
 }
 
 function blankRequest(): BookingRequest {
@@ -102,6 +114,7 @@ function blankRequest(): BookingRequest {
     timeRange: null,
     ticketCount: null,
     seatCategory: null,
+    seatPosition: null,
     maxTotal: null,
   };
 }
@@ -138,58 +151,80 @@ function formatSummary(request: BookingRequest) {
     `Time: ${time}`,
     `Tickets: ${request.ticketCount ?? "Needs details"}`,
     `Seat category: ${request.seatCategory || "Needs details"}`,
+    `Seat position: ${request.seatPosition || "Needs details"} (adjacent)`,
     `Maximum total: ${request.maxTotal === null ? "Not specified" : `₹${request.maxTotal}`}`,
   ].join("\n");
 }
 
-function defaultRequest(request: BookingRequest, instruction: string, settings: Awaited<ReturnType<typeof readSettings>>) {
-  return normalizeExplicitPreferences(request, instruction, settings.defaults.timeOfDayRanges);
-}
+let preparation: { id: string; controller: AbortController } | undefined;
 
 export async function startTask(instruction: string, screenshotConsent = false) {
   const prompt = instruction.trim();
   if (!prompt || prompt.length > 2000) throw new Error("Enter a request between 1 and 2000 characters.");
   const existing = await readTask();
-  if (existing && !["CANCELLED", "FAILED", "PAYMENT_HANDOFF", "BLOCKED"].includes(existing.status)) {
+  const settings = await readSettings();
+  if (preparation || existing && !["CANCELLED", "FAILED", "PAYMENT_HANDOFF", "BLOCKED"].includes(existing.status)) {
     throw new Error("A task is already active. Finish or cancel it before starting another.");
   }
-  const settings = await readSettings();
-  if (!settings.apiKeys[settings.provider]) {
-    throw new Error(`Add your ${settings.provider === "gemini" ? "Gemini" : "OpenAI"} API key in Settings before starting automation.`);
-  }
-
+  const provider = settings.provider === "gemini" ? "Gemini" : "OpenAI";
+  const configured = !!settings.apiKeys[settings.provider].trim();
+  const share = configured && screenshotConsent;
   const task: TaskState = {
     id: crypto.randomUUID(),
     instruction: prompt,
     adapterId: "bookmyshow",
     screenshotConsent: {
-      granted: screenshotConsent,
-      recipient: screenshotConsent ? settings.provider : null,
-      grantedAt: screenshotConsent ? new Date().toISOString() : null,
+      granted: share,
+      recipient: share ? settings.provider : null,
+      grantedAt: share ? new Date().toISOString() : null,
     },
     status: "PARSING",
-    currentStep: `Extracting the booking request with ${settings.provider === "gemini" ? "Gemini" : "OpenAI"}.`,
+    currentStep: configured ? `Extracting the booking request with ${provider}.` : "Reading your request locally.",
     request: blankRequest(),
     createdAt: new Date().toISOString(),
     activity: [],
     decisions: [],
   };
   addActivity(task, task.currentStep);
-  await writeTask(task);
+  const controller = new AbortController();
+  const { signal } = controller;
+  preparation = { id: task.id, controller };
+  async function stillPreparing() {
+    const current = await readTask();
+    return !signal.aborted && current?.id === task.id && current.status === "PARSING";
+  }
   try {
-    const result = await parseBookingInstruction(prompt, settings);
-    settings.usage.requests++;
-    settings.usage.inputTokens += result.inputTokens;
-    settings.usage.outputTokens += result.outputTokens;
-    await writeSettings(settings);
-    task.request = defaultRequest(result.request, prompt, settings);
-    if (task.request.date) task.request.date = localDate(task.request.date, settings.defaults.timezone) || null;
-    task.request.city = requestedCity(prompt, task.request.city);
+    await writeTask(task);
+    let extracted: BookingRequest | undefined;
+    if (configured) {
+      try {
+        const result = await parseBookingInstruction(prompt, settings, {
+          signal,
+          onRetry: async (attempt, status) => {
+            if (!await stillPreparing()) return controller.abort();
+            const reason = status ? `HTTP ${status}` : "connection interrupted";
+            await save(task, "PARSING", `${provider} is unavailable (${reason}). Retrying request ${attempt} of 3.`);
+          },
+        });
+        if (!await stillPreparing()) return await readTask() || task;
+        extracted = result.request;
+        const latest = await readSettings();
+        latest.usage.requests++;
+        latest.usage.inputTokens += result.inputTokens;
+        latest.usage.outputTokens += result.outputTokens;
+        await writeSettings(latest);
+      } catch (error) {
+        if (!(error instanceof ModelUnavailable)) throw error;
+        addActivity(task, `${error.message} Reading your instructions locally. Please check the details before approval.`);
+      }
+    }
+    if (!await stillPreparing()) return await readTask() || task;
+    task.request = prepareBookingRequest(prompt, settings.defaults, extracted);
     const missing = missingField(task.request);
     if (missing) {
       task.pendingField = missing;
-      task.pendingQuestion = questionFor(missing, settings.defaults);
-      await save(task, "WAITING_FOR_REQUIREMENTS", `I need one detail before starting: ${task.pendingQuestion}`);
+      task.pendingQuestion = questionFor(missing);
+      await save(task, "WAITING_FOR_REQUIREMENTS", task.pendingQuestion);
       return task;
     }
     await save(
@@ -199,9 +234,12 @@ export async function startTask(instruction: string, screenshotConsent = false) 
     );
     return task;
   } catch (error) {
+    if (!await stillPreparing()) return await readTask() || task;
     task.error = error instanceof Error ? error.message : "The request could not be parsed.";
     await save(task, "FAILED", task.error);
     throw error;
+  } finally {
+    if (preparation?.id === task.id) preparation = undefined;
   }
 }
 
@@ -213,7 +251,8 @@ export async function answerRequirement(answer: string) {
   const value = answer.trim();
   if (!value) throw new Error("Enter an answer before continuing.");
   const field = task.pendingField;
-  if (field === "movie" || field === "city") task.request[field] = value.slice(0, 120);
+  if (field === "movie") task.request.movie = bookingMovieTitle(value.slice(0, 120));
+  else if (field === "city") task.request.city = value.slice(0, 120);
   else if (field === "language") {
     if (value.length > 80 || !/^[\p{L}\p{M} .'-]+$/u.test(value)) throw new Error("Enter one language, such as Telugu.");
     task.request.language = value;
@@ -226,11 +265,16 @@ export async function answerRequirement(answer: string) {
     if (!date) throw new Error("Enter today, tomorrow, or a valid date that is not in the past.");
     task.request.date = date;
   } else if (field === "ticketCount") {
-    const count = Number(value.match(/\d+/)?.[0]);
+    const count = explicitTicketCount(value) ?? Number(value);
     if (!Number.isSafeInteger(count) || count < 1 || count > 10) {
       throw new Error("Enter a whole number of tickets from 1 to 10.");
     }
     task.request.ticketCount = count;
+    task.request.seatPosition = explicitSeatPosition(task.instruction,count);
+  } else if (field === "seatPosition") {
+    const position = parseSeatPosition(value,task.request.ticketCount || 0);
+    if (!position) throw new Error("Choose best available, center, left, right, front, back, a row, or exactly "+task.request.ticketCount+" adjacent seats in one row.");
+    task.request.seatPosition = position;
   } else if (field === "timeRange") {
     const timeRange = parseShowtimePreference(value, (await readSettings()).defaults.timeOfDayRanges);
     if (!timeRange) {
@@ -238,17 +282,38 @@ export async function answerRequirement(answer: string) {
     }
     task.request.timeRange = timeRange;
   } else {
-    if (value.length > 40) throw new Error("Enter a seat category of 40 characters or fewer.");
-    task.request.seatCategory = value;
+    if (!validSeatCategory(value)) throw new Error("Enter a seat category such as Gold, Silver or Sofa. 2D and 3D are screening formats.");
+    const selected = task.seatCategoryOptions?.find(option =>
+      option.name.toLowerCase() === value.replace(/\s+/g, " ").toLowerCase());
+    if (task.seatCategoryOptions && !selected) {
+      throw new Error("Choose one of the available categories shown for this theatre.");
+    }
+    task.request.seatCategory = selected?.name ?? value;
+    if (selected) {
+      task.decisions.push({
+        label: selected.name,
+        reason: "You chose this category from the available options for this show.",
+        automatic: false,
+        at: new Date().toISOString(),
+      });
+      task.seatCategoryOptions = undefined;
+    }
+    resetSeatCategoryVerification(task);
   }
   task.pendingField = undefined;
   task.pendingQuestion = undefined;
   const nextMissing = missingField(task.request);
   if (nextMissing) {
     task.pendingField = nextMissing;
-    task.pendingQuestion = questionFor(nextMissing, (await readSettings()).defaults);
+    task.pendingQuestion = questionFor(nextMissing);
     await save(task, "WAITING_FOR_REQUIREMENTS", task.pendingQuestion);
     return task;
+  }
+  if (task.bookingTabId !== undefined) {
+    await save(task, "RUNNING", "Checking the corrected booking details in the same tab.");
+    await focusBookingTab(task.bookingTabId);
+    await advanceTask(task.bookingTabId);
+    return await readTask() || task;
   }
   await save(
     task,
@@ -258,11 +323,71 @@ export async function answerRequirement(answer: string) {
   return task;
 }
 
-export async function approveTask() {
+function resetSeatCategoryVerification(task: TaskState) {
+  task.pendingSeatCategory = undefined;
+  task.seatCategorySelected = undefined;
+  task.seatCategorySelectionRequired = undefined;
+  task.seatCategoryAvailabilityVerified = undefined;
+  task.seatPrice = undefined;
+  task.seatTargetLabels = undefined;
+  task.seatMapProposal = undefined;
+  task.seatMapViews = undefined;
+  seatPreview = undefined;
+}
+
+async function askForAvailableCategory(task: TaskState, snapshot: PageSnapshot) {
+  const options = availableSeatCategories(snapshot.controls, snapshot.text);
+  const category = task.request.seatCategory;
+  resetSeatCategoryVerification(task);
+  if (!options.length) {
+    return pauseForUser(task, "I couldn't confirm any available categories for this show. Check the ticket popup for availability, then continue.");
+  }
+  task.seatCategoryOptions = options;
+  task.pendingField = "seatCategory";
+  const count = task.request.ticketCount;
+  await pauseForUser(task,
+    `${count} ticket${count === 1 ? "" : "s"} confirmed. ${category} isn’t listed as available for this show. Which available category would you like?`,
+    "WAITING_FOR_REQUIREMENTS");
+}
+
+async function repairSeatCategory(task: TaskState) {
+  if (validSeatCategory(task.request.seatCategory)) return false;
+  const category = statedSeatCategory(task.instruction);
+  task.request.seatCategory = category;
+  task.request.ticketCount = explicitTicketCount(task.instruction) ?? task.request.ticketCount;
+  resetSeatCategoryVerification(task);
+  if (category) {
+    addActivity(task, "Recovered the " + category + " seat category from your booking request.");
+    return false;
+  }
+  task.pendingField = "seatCategory";
+  task.pendingQuestion = questionFor("seatCategory");
+  await save(task, "WAITING_FOR_REQUIREMENTS", task.pendingQuestion);
+  return true;
+}
+
+function setSeatAuthorization(task: TaskState, autoSelectForTask?: string) {
+  if (autoSelectForTask && (autoSelectForTask !== task.id || task.pendingSeatClick ||
+      !task.screenshotConsent.granted || task.screenshotConsent.recipient !== "gemini")) {
+    throw new Error("Check the current booking and screenshot consent before authorizing seat selection.");
+  }
+  task.autoSelectSeats = !!autoSelectForTask;
+  if (task.autoSelectSeats) addActivity(task, "You approved automatic selection of verified seats for this booking.");
+}
+
+export async function approveTask(autoSelectForTask?: string) {
   const task = await readTask();
+  if (task?.status === "WAITING_FOR_APPROVAL" && await repairSeatCategory(task)) return task;
+  if (task?.status === "WAITING_FOR_APPROVAL" && !task.request.seatPosition) {
+    task.pendingField = "seatPosition";
+    task.pendingQuestion = questionFor("seatPosition");
+    await save(task,"WAITING_FOR_REQUIREMENTS",task.pendingQuestion);
+    return task;
+  }
   if (!task || task.status !== "WAITING_FOR_APPROVAL" || missingField(task.request)) {
     throw new Error("Review all required details before approving this task.");
   }
+  setSeatAuthorization(task, autoSelectForTask);
   await save(task, "OPENING_BOOKMYSHOW", "Opening BookMyShow in a new Chrome tab.");
   try {
     task.bookingTabId = await openBookingTab();
@@ -304,12 +429,60 @@ function chooseSeatMapRegion(
   return matchingRegions[0].index;
 }
 
-export async function analyzeCurrentSeatMap(shareWithGemini: boolean) {
+// The full preview stays in worker memory and is only served to extension UI.
+let seatPreview: SeatMapScreenshot | undefined;
+
+export async function currentSeatPreview() {
   const task = await readTask();
+  if (task?.status === "WAITING_FOR_SEAT_APPROVAL" && task.seatMapProposal && seatPreview &&
+      task.seatMapProposal.observationId === seatPreview.observationId &&
+      task.seatMapProposal.imageFingerprint === seatPreview.imageFingerprint) return seatPreview;
+}
+
+export function automaticSeatProposal(task: TaskState) {
+  const proposal = task.seatMapProposal;
+  if (task.status === "WAITING_FOR_SEAT_APPROVAL" && proposal?.verifyBoxes && !proposal.rowsCutOffBelow &&
+      proposal.seats.length === task.request.ticketCount && proposal.seats.every(s => s.confidence >= 0.95)) {
+    return proposal;
+  }
+}
+
+async function searchSeatMap(task: TaskState) {
+  if (!task.screenshotConsent.granted || task.screenshotConsent.recipient !== "gemini" ||
+      (await readSettings()).provider !== "gemini") {
+    await pauseForUser(task, "The seat map is ready. Allow Gemini to inspect it to find your preferred seats.",
+      "WAITING_FOR_SEAT_ANALYSIS");
+    return;
+  }
+  try {
+    const { task: analyzed } = await analyzeTaskSeatMap(task, false);
+    const proposal = automaticSeatProposal(analyzed);
+    if (analyzed.autoSelectSeats && proposal) {
+      // advanceTask already owns the booking tab for this operation.
+      await selectSeatMapPlan(proposal.observationId, proposal.imageFingerprint);
+    }
+  } catch (error) {
+    const latest = await readTask();
+    if (latest?.id !== task.id || latest.status !== "RUNNING") return;
+    await pauseForUser(task, error instanceof Error ? error.message : "Check the visible seat map and retry.",
+      "WAITING_FOR_SEAT_ANALYSIS");
+  }
+}
+
+export async function analyzeCurrentSeatMap(shareWithGemini: boolean, approvedTaskId?: string) {
+  const task = await readTask();
+  if (approvedTaskId && (task?.id !== approvedTaskId || task.status !== "WAITING_FOR_SEAT_ANALYSIS")) {
+    throw new Error("The active booking has changed. Check the current request.");
+  }
   if (!task || !["WAITING_FOR_SEAT_ANALYSIS", "WAITING_FOR_SEAT_APPROVAL"].includes(task.status) ||
       task.bookingTabId === undefined) {
     throw new Error("There is no BookMyShow seat map ready for visual analysis.");
   }
+  return analyzeTaskSeatMap(task, shareWithGemini);
+}
+
+async function analyzeTaskSeatMap(task: TaskState, shareWithGemini: boolean) {
+  if (task.bookingTabId === undefined) throw new Error("The booking tab is no longer available.");
   if (task.pendingSeatClick) {
     throw new Error(`Seat ${task.pendingSeatClick} may already have received a click. Check it manually; TaskPilot will not retry.`);
   }
@@ -331,37 +504,44 @@ export async function analyzeCurrentSeatMap(shareWithGemini: boolean) {
     throw new Error("The requested ticket count and seat category are required for seat analysis.");
   }
 
-  const tab = await chrome.tabs.get(task.bookingTabId);
-  if (!tab.url) throw new Error("The BookMyShow seat-map tab has no URL.");
+  const page = await inspectBookingTab(task.bookingTabId);
+  const activeTask = await readTask();
+  if (activeTask?.id !== task.id || activeTask.status !== task.status || activeTask.bookingTabId !== task.bookingTabId) {
+    throw new Error("The booking changed before seat analysis.");
+  }
+  seatPreview = undefined;
   task.seatMapProposal = undefined;
-  await save(task, "RUNNING", "Capturing the seat map for consented Gemini visual analysis.");
+  task.pendingQuestion = undefined;
+  if (!bookingStillMatches(task, page) || page.blocked || page.sensitiveFields ||
+      isSeatSetupPicker(page.controls, task.request.seatCategory, page.text)) {
+    await pauseForUser(task, "Check the show and ticket count, then return to the seat map. No screenshot was sent.");
+    return { task, screenshot: undefined };
+  }
+  await save(task, "RUNNING", `Sending the visible seat map to Gemini to find ${task.request.ticketCount} adjacent ${task.request.seatCategory} seats. Keep the map still.`);
 
   try {
-    const screenshot = await captureBookingScreenshot(task.bookingTabId, tab.url);
+    const screenshot = await captureBookingScreenshot(task.bookingTabId, page.url);
     const latest = await readTask();
-    if (latest?.id === task.id && latest.status === "CANCELLED") {
-      return { task: latest, screenshot };
+    if (latest?.id !== task.id || latest.status !== "RUNNING") {
+      throw new Error("Seat analysis was cancelled.");
     }
     const analysis = await analyzeSeatMapWithGemini({
-      instruction: task.instruction,
       request: task.request,
       priorSelectedSeats: task.selectedSeatLabels || [],
     }, screenshot, task.screenshotConsent, settings);
-    await save(task, "RUNNING", `Gemini image crop measurements: ${analysis.cropGeometryReport}`);
+    const current = await readTask();
+    if (current?.id !== task.id || current.status !== "RUNNING") throw new Error("Seat analysis was cancelled.");
     settings.usage.requests += analysis.requestCount;
     settings.usage.inputTokens += analysis.inputTokens;
     settings.usage.outputTokens += analysis.outputTokens;
     await writeSettings(settings);
+    task.seatMapViews = (task.seatMapViews || 0) + 1;
+    addActivity(task, `Gemini analyzed seat-map screenshot ${task.seatMapViews} for ${task.request.seatCategory}.`);
 
-    const candidates = chooseAdjacentSeats(analysis.result.seats, task.request);
-    if (!candidates || candidates.length !== task.request.ticketCount) {
-      await pauseForUser(
-        task,
-        "Gemini could not identify enough high-confidence adjacent available seats in the requested category. Choose seats manually in BookMyShow.",
-      );
+    if (analysis.boxes.some(box => box.state === "selected")) {
+      await pauseForUser(task, "The map already has selected seats. Review or clear them before choosing a new group.");
       return { task, screenshot };
     }
-    const regionIndex = chooseSeatMapRegion(screenshot, candidates);
     const selected = analysis.result.seats
       .filter(seat => seat.state === "selected")
       .map(seat => seat.label);
@@ -378,7 +558,20 @@ export async function analyzeCurrentSeatMap(shareWithGemini: boolean) {
       return { task, screenshot };
     }
     task.selectedSeatLabels = selected;
+    const candidates = chooseAdjacentSeats(analysis.result.seats, task.request, 0.9, analysis.result.screenEdge, analysis.boxes);
+    if (!candidates || candidates.length !== task.request.ticketCount) {
+      await pauseForUser(task,
+        `I couldn't verify ${task.request.ticketCount} adjacent ${task.request.seatCategory} seats for “${task.request.seatPosition || "Best available"}” in this view. No seats were clicked.`,
+        "WAITING_FOR_SEAT_ANALYSIS");
+      return { task, screenshot };
+    }
+    const regionIndex = chooseSeatMapRegion(screenshot, candidates);
+    const { regions, viewport } = screenshot.canvasGeometry;
+    const rowsCutOffBelow = analysis.result.rowsCutOffBelow ||
+      regions.some(region => region.rect.top + region.rect.height > viewport.height + 1);
     task.seatMapProposal = {
+      rowsCutOffBelow,
+      verifyBoxes: analysis.boxes.length > 0,
       url: screenshot.url,
       observationId: screenshot.observationId,
       geometryFingerprint: screenshot.geometryFingerprint,
@@ -388,34 +581,162 @@ export async function analyzeCurrentSeatMap(shareWithGemini: boolean) {
       regionIndex,
       seats: candidates,
     };
+    seatPreview = screenshot;
     await save(
       task,
       "WAITING_FOR_SEAT_APPROVAL",
-      `Gemini proposed ${candidates.map(seat => seat.label).join(", ")}. Review the screenshot and approve before any seat click.`,
+      `Best visible ${task.request.seatCategory} seats: ${candidates.map(seat => seat.label).join(", ")}.` +
+        (rowsCutOffBelow ? " The map extends below this view. Automatic selection is paused." : ""),
     );
     return { task, screenshot };
   } catch (error) {
     const latest = await readTask();
-    if (latest?.id === task.id && latest.status === "CANCELLED") throw error;
+    if (latest?.id !== task.id || latest.status === "CANCELLED") throw error;
     task.seatMapProposal = undefined;
+    const reason = error instanceof Error ? error.message.split("; crop geometry:")[0] : "Retry the analysis or choose seats manually.";
     await save(
       task,
       "WAITING_FOR_SEAT_ANALYSIS",
-      `Visual analysis failed; no seat click was repeated or sent. ${error instanceof Error ? error.message : "Retry the analysis or choose seats manually."}`,
+      /activeTab|all_urls|captureVisibleTab/i.test(reason)
+        ? "Click the TaskPilot toolbar icon on the BookMyShow tab to grant capture access. Then retry seat analysis."
+        : "Could not inspect the seat map. " + reason,
     );
-    throw error;
+    return {task, screenshot: undefined};
   }
 }
 
 async function stopSeatAutomation(task: TaskState, message: string) {
   const latest = await readTask();
   if (!latest || latest.id !== task.id || latest.status === "CANCELLED") return latest || task;
-  task.seatMapProposal = undefined;
+  // Retain the approved coordinates until a pending gesture is reconciled.
+  if (!task.pendingSeatClick) task.seatMapProposal = undefined;
   task.pendingQuestion = message;
   return save(task, "WAITING_FOR_USER", message);
 }
 
+function priceForPage(task: TaskState, page: PageSnapshot) {
+  const price = task.seatPrice;
+  if (price && price.url === page.url && price.documentId === page.documentId &&
+      price.category === task.request.seatCategory) return price.amount;
+}
+
+function checkSeatPrice(task: TaskState, page: PageSnapshot, amount: number | undefined) {
+  const { seatCategory, ticketCount, maxTotal } = task.request;
+  if (!seatCategory || !ticketCount) return "Check the ticket count and seat category.";
+  if (!amount) {
+    if (maxTotal) return `I need to verify the ${seatCategory} price against your ₹${maxTotal} limit. Open the ticket count popup and continue.`;
+    return;
+  }
+  const subtotal = Math.round(amount * ticketCount * 100) / 100;
+  if (maxTotal && subtotal > maxTotal) {
+    return `The tickets cost ₹${subtotal} before fees, above your ₹${maxTotal} limit. Choose a cheaper show or change your request.`;
+  }
+  if (priceForPage(task, page) !== amount) {
+    task.seatPrice = { url: page.url, documentId: page.documentId, category: seatCategory, amount };
+    if (maxTotal) addActivity(task, `The ticket subtotal is ₹${subtotal}. Check the final total including fees against your ₹${maxTotal} limit before payment.`);
+  }
+}
+
+function bookingStillMatches(task: TaskState, page: PageSnapshot) {
+  const minutes = controlMinutes(task.selectedShowtime || "");
+  const count = ticketSummaryCount(page);
+  if (!matchesSeatVenue(page.text, task.request)) return false;
+  if (task.request.maxTotal && !priceForPage(task, page)) return false;
+  if (task.autoSelectSeats && (!matchingSeatHeader(page, task.request) || count !== task.request.ticketCount)) return false;
+  return isBookMyShowSeatLayoutRoute(page.url) && !!task.request.date && minutes !== undefined &&
+    confirmedBookingShow(page, task.request.date, {minutes}) &&
+    (count === undefined || count === task.request.ticketCount);
+}
+
+function inspectApprovedBoxes(proposal: SeatMapProposal, boxes: Awaited<ReturnType<typeof readVisibleSeatBoxes>>) {
+  const seen = proposal.seats.map(seat => {
+    const box = matchingBox(boxes, seat);
+    if (!box || Math.abs(box.x - seat.x) > box.width*0.2 || Math.abs(box.y - seat.y) > box.height*0.2) {
+      throw new Error("A highlighted seat moved, sold or disappeared.");
+    }
+    return {...seat, state: box.state};
+  });
+  if (boxes.filter(b => b.state === "selected").length !== seen.filter(s => s.state === "selected").length) {
+    throw new Error("The map shows an unexpected selected seat.");
+  }
+  return seen;
+}
+
+async function finishSelectedSeats(task: TaskState, labels: string[]) {
+  task.seatMapProposal = undefined;
+  task.pendingSeatClick = undefined;
+  task.selectedSeatLabels = labels;
+  task.priceBreakdown = {
+    ticketPrice: task.seatPrice?.amount ?? null, convenienceFee: null, taxes: null, otherFees: null, total: null, seatLabels: labels,
+  };
+  await pauseForUser(task,
+    `Verified ${labels.length} ${task.request.seatCategory} seats: ${labels.join(", ")}. Review the booking in BookMyShow. TaskPilot stops before checkout or payment.`,
+    "PRICE_HANDOFF");
+}
+
+// This operation is read-only, even when an old version discarded the plan.
+// A fresh approval is required before dispatching any more gestures.
+async function recheckSeatClick(task: TaskState, tabId: number) {
+  const pending = task.pendingSeatClick;
+  if (!pending) return;
+  try {
+    const page = await inspectBookingTab(tabId);
+    if (!bookingStillMatches(task,page) || page.blocked || page.sensitiveFields ||
+        isSeatSetupPicker(page.controls,task.request.seatCategory || "",page.text)) {
+      throw new Error("Return to the original seat map with the requested ticket count to check " + pending + ".");
+    }
+    const first = await captureBookingScreenshot(tabId,page.url);
+    await new Promise(resolve => setTimeout(resolve,650));
+    const image = await captureBookingScreenshot(tabId,page.url);
+    if (first.geometryFingerprint !== image.geometryFingerprint || first.imageFingerprint !== image.imageFingerprint) {
+      throw new Error("The seat map is still changing. Wait until it settles and recheck.");
+    }
+    const boxes = await readVisibleSeatBoxes(image);
+    const latest = await readTask();
+    if (latest?.id !== task.id || latest.status === "CANCELLED" || latest.pendingSeatClick !== pending) return;
+    if (!boxes.length) throw new Error("I could not read the seat colors. Keep the selected row visible and recheck.");
+    const plan = task.seatMapProposal;
+    const selected = boxes.filter(box => box.state === "selected");
+    if (!selected.length && (!task.selectedSeatLabels?.length ||
+        (plan?.verifyBoxes && plan.url === image.url && plan.geometryFingerprint === image.geometryFingerprint &&
+          inspectApprovedBoxes(plan,boxes).every(seat=>seat.state==="available")))) {
+      task.pendingSeatClick = undefined;
+      task.seatMapProposal = undefined;
+      task.selectedSeatLabels = [];
+      await pauseForUser(task, "No selected seats were visible on two checks. Start a fresh search to choose the best available group.", "WAITING_FOR_SEAT_ANALYSIS");
+      return;
+    }
+    if (!plan?.verifyBoxes || plan.url !== image.url || plan.geometryFingerprint !== image.geometryFingerprint) {
+      throw new Error("Some seats are selected but the previous group cannot be verified. Review them in BookMyShow. To start over, clear the selection and recheck.");
+    }
+    const labels = inspectApprovedBoxes(plan,boxes).filter(seat => seat.state === "selected").map(seat=>seat.label);
+    if (task.selectedSeatLabels?.some(label=>!labels.includes(label))) {
+      throw new Error("A previously confirmed seat is missing. Review the group in BookMyShow.");
+    }
+    if (labels.length === task.request.ticketCount) return await finishSelectedSeats(task, labels);
+    task.selectedSeatLabels = labels;
+    task.pendingSeatClick = undefined;
+    task.seatMapProposal = {...plan, observationId:image.observationId, imageFingerprint:image.imageFingerprint};
+    seatPreview = image;
+    await pauseForUser(task, `Confirmed ${labels.join(", ")}. Review the group to select the remaining seats.`, "WAITING_FOR_SEAT_APPROVAL");
+  } catch (error) {
+    await stopSeatAutomation(task, error instanceof Error ? error.message : "Could not read the current seat map.");
+  }
+}
+
 export async function approveSeatMapPlan(observationId: string, imageFingerprint: string) {
+  const tabId = (await readTask())?.bookingTabId;
+  if (tabId === undefined) throw new Error("There is no visual seat proposal waiting for approval.");
+  if (advancingTabs.has(tabId)) throw new Error("The BookMyShow tab is already processing another task step.");
+  advancingTabs.add(tabId);
+  try {
+    return await selectSeatMapPlan(observationId, imageFingerprint);
+  } finally {
+    advancingTabs.delete(tabId);
+  }
+}
+
+async function selectSeatMapPlan(observationId: string, imageFingerprint: string) {
   const task = await readTask();
   const proposal = task?.seatMapProposal;
   if (!task || task.status !== "WAITING_FOR_SEAT_APPROVAL" ||
@@ -433,11 +754,14 @@ export async function approveSeatMapPlan(observationId: string, imageFingerprint
       settings.provider !== "gemini") {
     throw new Error("The current task does not have Gemini screenshot-sharing consent.");
   }
-  if (advancingTabs.has(task.bookingTabId)) {
-    throw new Error("The BookMyShow tab is already processing another task step.");
-  }
-  advancingTabs.add(task.bookingTabId);
   try {
+    // A failed analysis may be retried later, after a show or quantity change.
+    // The map image alone does not include the booking header.
+    const page = await inspectBookingTab(task.bookingTabId);
+    if (page.url !== proposal.url || !bookingStillMatches(task,page)) {
+      await stopSeatAutomation(task, "Check the show, date and ticket count in BookMyShow. The booking could not be reconfirmed. No seat was clicked.");
+      return task;
+    }
     const firstCapture = await captureBookingScreenshot(task.bookingTabId, proposal.url);
     if (firstCapture.geometryFingerprint !== proposal.geometryFingerprint ||
         firstCapture.imageFingerprint !== proposal.imageFingerprint) {
@@ -446,9 +770,24 @@ export async function approveSeatMapPlan(observationId: string, imageFingerprint
       return task;
     }
     task.status = "RUNNING";
+    seatPreview = undefined;
     await save(task, "RUNNING", "Rechecking each proposed seat before one controlled click at a time.");
 
     const selected = new Set(task.selectedSeatLabels || []);
+    const inspectPlan = async (image: SeatMapScreenshot) => {
+      if (proposal.verifyBoxes) {
+        return inspectApprovedBoxes(proposal, await readVisibleSeatBoxes(image));
+      }
+      const analysis = await analyzeSeatMapWithGemini({
+        request: task.request, priorSelectedSeats: [...selected],
+        targetLabels: proposal.seats.map(seat => seat.label),
+      }, image, task.screenshotConsent, settings);
+      return analysis.result.seats.map(seat => {
+        const planned = proposal.seats.find(s => s.row === seat.row && s.number === seat.number);
+        return planned ? {...seat, label: planned.label} : seat;
+      });
+    };
+    let expectedImage = firstCapture.imageFingerprint;
     for (const plannedSeat of proposal.seats) {
       if (selected.has(plannedSeat.label)) continue;
       const currentTask = await readTask();
@@ -458,23 +797,17 @@ export async function approveSeatMapPlan(observationId: string, imageFingerprint
       if (currentTask.status === "CANCELLED") return currentTask;
 
       const before = await captureBookingScreenshot(task.bookingTabId, proposal.url);
-      if (before.geometryFingerprint !== proposal.geometryFingerprint) {
+      if (before.geometryFingerprint !== proposal.geometryFingerprint ||
+          before.imageFingerprint !== expectedImage) {
         await stopSeatAutomation(task, "The canvas geometry changed. No further seat clicks were sent; inspect and analyze the map again.");
         return task;
       }
-      const beforeAnalysis = await analyzeSeatMapWithGemini({
-        instruction: task.instruction,
-        request: task.request,
-        priorSelectedSeats: [...selected],
-      }, before, task.screenshotConsent, settings);
-      const target = beforeAnalysis.result.seats.find(seat => seat.label === plannedSeat.label);
-      if (target?.state === "selected") {
-        selected.add(target.label);
-        task.selectedSeatLabels = [...selected];
-        await writeTask(task);
-        continue;
-      }
+      const beforeSeats = await inspectPlan(before);
+      const target = beforeSeats.find(seat => seat.label === plannedSeat.label);
       if (!target || target.state !== "available" ||
+          beforeSeats.some(seat => seat.state === "selected" && !selected.has(seat.label)) ||
+          Math.abs(target.x-plannedSeat.x)*before.imageWidth > 8 ||
+          Math.abs(target.y-plannedSeat.y)*before.imageHeight > 8 ||
           target.category.toLocaleLowerCase().replace(/[^a-z0-9]/g, "") !==
             task.request.seatCategory?.toLocaleLowerCase().replace(/[^a-z0-9]/g, "") ||
           target.confidence < 0.9) {
@@ -505,7 +838,8 @@ export async function approveSeatMapPlan(observationId: string, imageFingerprint
       }
 
       const beforeDispatch = await readTask();
-      if (beforeDispatch?.status === "CANCELLED") return beforeDispatch;
+      if (beforeDispatch?.id !== task.id || beforeDispatch.status !== "RUNNING" ||
+          beforeDispatch.bookingTabId !== task.bookingTabId) return beforeDispatch || task;
       task.pendingSeatClick = plannedSeat.label;
       await writeTask(task);
       try {
@@ -526,35 +860,43 @@ export async function approveSeatMapPlan(observationId: string, imageFingerprint
 
       const afterGesture = await readTask();
       if (afterGesture?.status === "CANCELLED") return afterGesture;
-      const after = await captureBookingScreenshot(task.bookingTabId, proposal.url);
-      if (after.geometryFingerprint !== proposal.geometryFingerprint) {
-        await stopSeatAutomation(task, `The map changed after the ${plannedSeat.label} gesture. Verify it manually; no click was repeated.`);
-        return task;
-      }
-      const afterAnalysis = await analyzeSeatMapWithGemini({
-        instruction: task.instruction,
-        request: task.request,
-        priorSelectedSeats: [...selected],
-      }, after, task.screenshotConsent, settings);
-      const selectedAfter = afterAnalysis.result.seats
+      // The canvas may update after a server round-trip. Poll observations,
+      // never the click. A site can select the whole group in one gesture.
+      let after: SeatMapScreenshot;
+      let afterSeats: Awaited<ReturnType<typeof inspectPlan>>;
+      const deadline = Date.now() + 3500;
+      do {
+        await new Promise(resolve => setTimeout(resolve, proposal.verifyBoxes ? 400 : 900));
+        const current = await readTask();
+        if (current?.id !== task.id || current.status !== "RUNNING") return current || task;
+        after = await captureBookingScreenshot(task.bookingTabId, proposal.url);
+        if (after.geometryFingerprint !== proposal.geometryFingerprint) {
+          await stopSeatAutomation(task, "The seat map moved. Review your selected seats before continuing.");
+          return task;
+        }
+        afterSeats = await inspectPlan(after);
+        if (!proposal.verifyBoxes || afterSeats.some(seat => seat.state === "selected" && !selected.has(seat.label))) break;
+      } while (Date.now() < deadline);
+      const selectedAfter = afterSeats
         .filter(seat => seat.state === "selected")
         .map(seat => seat.label);
       if (!selectedAfter.includes(plannedSeat.label) ||
-          selectedAfter.length !== selected.size + 1 ||
-          !afterAnalysis.result.seats.some(seat =>
-            seat.label === plannedSeat.label && seat.confidence >= 0.9 &&
-            seat.category.toLocaleLowerCase().replace(/[^a-z0-9]/g, "") ===
-              task.request.seatCategory?.toLocaleLowerCase().replace(/[^a-z0-9]/g, ""),
-          )) {
+          [...selected].some(label => !selectedAfter.includes(label)) ||
+          selectedAfter.length > proposal.seats.length ||
+          afterSeats.some(seat => seat.state === "selected" &&
+            (seat.confidence < 0.9 || !proposal.seats.some(approved =>
+              approved.label === seat.label && approved.row === seat.row && approved.number === seat.number &&
+              approved.category.toLowerCase().trim() === seat.category.toLowerCase().trim())))) {
         await stopSeatAutomation(
           task,
-          `A fresh screenshot did not unambiguously verify ${plannedSeat.label} and the selected-seat count. Check the map manually; TaskPilot will not retry.`,
+          `BookMyShow did not confirm ${plannedSeat.label}. Check the map, then recheck selected seats. No click will be repeated during recheck.`,
         );
         return task;
       }
       const latestAfterVerification = await readTask();
       if (latestAfterVerification?.status === "CANCELLED") return latestAfterVerification;
       selected.clear();
+      expectedImage = after.imageFingerprint;
       selectedAfter.forEach(label => selected.add(label));
       task.selectedSeatLabels = [...selected];
       task.pendingSeatClick = undefined;
@@ -565,23 +907,12 @@ export async function approveSeatMapPlan(observationId: string, imageFingerprint
       await stopSeatAutomation(task, `TaskPilot verified ${selected.size} of ${task.request.ticketCount} requested seats. Complete or adjust selection manually.`);
       return task;
     }
-    task.seatMapProposal = undefined;
-    task.priceBreakdown = {
-      ticketPrice: null,
-      convenienceFee: null,
-      taxes: null,
-      otherFees: null,
-      total: null,
-      seatLabels: [...selected],
-    };
-    await pauseForUser(
-      task,
-      `Verified ${selected.size} ${task.request.seatCategory} seats: ${[...selected].join(", ")}. Review the booking in BookMyShow; TaskPilot stops before checkout or payment.`,
-      "PRICE_HANDOFF",
-    );
+    await finishSelectedSeats(task, [...selected]);
     return task;
-  } finally {
-    advancingTabs.delete(task.bookingTabId);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.split("; crop geometry:")[0] : "The seat map could not be checked.";
+    await stopSeatAutomation(task, detail + " Check BookMyShow before continuing. No click was repeated.");
+    return task;
   }
 }
 
@@ -734,10 +1065,7 @@ async function advanceTask(tabId: number) {
     const task = await readTask();
     if (!task || task.bookingTabId !== tabId || !["RUNNING", "OPENING_BOOKMYSHOW"].includes(task.status)) return;
     if (task.pendingSeatClick) {
-      await pauseForUser(
-        task,
-        `Seat ${task.pendingSeatClick} may already have received a click. Check the BookMyShow map manually; TaskPilot will not retry.`,
-      );
+      await recheckSeatClick(task, tabId);
       return;
     }
     if (!task.request.movie || !task.request.city || !task.request.date || !task.request.ticketCount ||
@@ -776,10 +1104,15 @@ async function advanceTask(tabId: number) {
     const seatPage = isSeatMap(snapshot, task.request.seatCategory);
     const pageDate = bookMyShowRouteDate(snapshot.url);
     const city = task.request.city;
+    const movie = bookingMovieTitle(task.request.movie);
+    if (movie !== task.request.movie) {
+      addActivity(task, "Corrected the saved movie title to " + movie + ".");
+      task.request.movie = movie;
+    }
     const date = task.request.date;
     const wait = task.bookingWait;
-    const begin = (phase: string) => {
-      task.bookingWait = { phase, until: Date.now() + 12000 };
+    const begin = (phase: string, timeout = 12000) => {
+      task.bookingWait = { phase, until: Date.now() + timeout };
     };
     const poll = async (phase: string, error: string, signature?: string) => {
       if (wait?.phase !== phase) begin(phase);
@@ -803,6 +1136,10 @@ async function advanceTask(tabId: number) {
     const cityError = "Could not verify " + city + " in BookMyShow. Select the requested city and click Continue.";
     const dateError = "Could not verify listings for " + date + ". Check the booking window and select an available date before continuing.";
     const { language, format } = task.request;
+    const route = movieRoute(snapshot.url);
+    if (route && !sameMovie(route.title, movie) && !snapshot.headings?.some(title => sameMovie(title, movie))) {
+      return await pauseForUser(task, "The movie on this page does not match " + movie + ". Open the correct movie and continue.");
+    }
     const versionError = "Could not verify " + language + " " + format +
       ". Choose that language and format in BookMyShow, then click Continue once the showtimes appear.";
     if (snapshot.formatPicker && !cityInput && citySelected && !seatPage) {
@@ -822,6 +1159,7 @@ async function advanceTask(tabId: number) {
       }, "Selecting " + language + " " + format + ".");
     }
     if (snapshot.loading && !seatPage && !cityInput) {
+      if (wait?.phase === "cityTile" || wait?.phase === "search") return await poll("city", cityError);
       return await poll(wait?.phase || "loading", listing ? dateError : cityError);
     }
     if ((!listing || seatPage) && pageDate && pageDate !== date) {
@@ -841,10 +1179,18 @@ async function advanceTask(tabId: number) {
       task.cityVerified = false;
       if (task.pendingShow || seatPage) return await pauseForUser(task, cityError);
       if (wait?.phase === "city") return await poll("city", cityError);
+      // Only fall back to search if the original picker is still on screen.
+      // After a result click or a navigation, wait for city verification.
+      const triedTile = wait?.phase === "cityTile";
+      if (triedTile && (!cityInput || snapshot.documentId !== task.refreshDocument)) {
+        return await poll("city", cityError);
+      }
+      if (triedTile && Date.now() < wait.until) return await poll("cityTile", cityError);
       if (cityInput) {
-        const option = exactCityControl(snapshot, city);
+        const option = !triedTile && exactCityControl(snapshot, city);
         if (option) {
-          begin("city");
+          if (wait?.phase === "search") begin("city");
+          else begin("cityTile", 2000);
           task.refreshDocument = snapshot.documentId;
           return await actAndReinspect(task, snapshot, {
             kind: "click", id: option.id, expectedName: option.name,
@@ -856,8 +1202,9 @@ async function advanceTask(tabId: number) {
         return await actAndReinspect(task, snapshot, {
           kind: "fill", id: cityInput.id, expectedName: cityInput.name,
           value: key !== city.toLowerCase().replace(/[^a-z0-9]/g, "") ? key : city,
-        }, "Searching for " + city + ".");
+        }, triedTile ? "The city picker stayed open. Searching for " + city + "." : "Searching for " + city + ".");
       }
+      if (wait?.phase === "search") return await poll("city", cityError);
       const selector = header || controls.find(c => c.interactive &&
         (/select (your )?(region|city|location)/i.test(c.name) ||
          pageCityKey && bookMyShowCityKey(c.text || c.name) === pageCityKey));
@@ -875,18 +1222,11 @@ async function advanceTask(tabId: number) {
 
     if (task.pendingShow) {
       const pending = task.pendingShow;
-      const confirmedLink = pending.href && isBookMyShowSeatLayoutRoute(snapshot.url) &&
-        new URL(pending.href).pathname === new URL(snapshot.url).pathname;
-      const times = snapshot.text.split(/\n/).filter(line => controlMinutes(line) !== undefined);
-      const dated = times.filter(line => calendarDate(line.split("|")[0], date));
-      const summary = dated.length ? dated : times;
-      const summaryDate = summary.length === 1 && calendarDate(summary[0].split("|")[0], date);
-      const confirmedTime = summary.length === 1 && controlMinutes(summary[0]) === pending.minutes &&
-        (!summaryDate || summaryDate === date);
-      if (!seatPage || pageDate !== date || !(summary.length ? confirmedTime : confirmedLink)) {
+      if (!seatPage || !confirmedBookingShow(snapshot, date, pending)) {
         return await poll("show", "Could not confirm the " + pending.name + " show on " + date + ". Check the booking summary before continuing.");
       }
       task.selectedShowtime = pending.name;
+      addActivity(task, `Confirmed ${pending.name} on ${date} in BookMyShow.`);
       task.pendingShow = undefined;
       task.bookingWait = undefined;
       task.decisions.push({ label: "Showtime " + pending.name, reason: "Earliest matching show confirmed by BookMyShow.", automatic: true, at: new Date().toISOString() });
@@ -935,33 +1275,49 @@ async function advanceTask(tabId: number) {
     }
 
     if (seatPage) {
+      if (!matchesSeatVenue(snapshot.text, task.request)) {
+        return await pauseForUser(task, "I could not verify the requested cinema or area in the booking header. Check the venue before continuing.");
+      }
+      const headerTime = matchingSeatHeader(snapshot, task.request);
+      if (task.autoSelectSeats && (!headerTime || (task.selectedShowtime &&
+          controlMinutes(task.selectedShowtime) !== controlMinutes(headerTime)))) {
+        return await pauseForUser(task, "Check that the movie, language, date and time in the booking header match your request. No seat was clicked.");
+      }
+      if (!task.selectedShowtime && headerTime) {
+        task.selectedShowtime = headerTime;
+        addActivity(task, "Verified " + movie + " at " + headerTime + " in the booking header.");
+      }
       task.manualShowtimePending = undefined;
       const requestedCategory = task.request.seatCategory!;
       const requestedCount = task.request.ticketCount!;
-      const setupDiagnostic = diagnoseSeatSetup(snapshot.controls, requestedCategory, snapshot.text);
       const categoryPickerVisible = isSeatCategoryPicker(snapshot, requestedCategory);
       const observedCount = selectedSeatCount(snapshot);
-      addActivity(task, seatSetupDiagnosticMessage(
+      if (import.meta.env?.MODE === "development") addActivity(task, seatSetupDiagnosticMessage(
         snapshot,
         requestedCategory,
         requestedCount,
-        setupDiagnostic,
+        diagnoseSeatSetup(snapshot.controls, requestedCategory, snapshot.text),
         task.seatCategorySelected === true,
         task.seatCategoryAvailabilityVerified === true,
         task.seatCategorySelectionRequired,
       ));
 
       if (categoryPickerVisible) {
-        if (observedCount === requestedCount) {
-          task.pendingSeatCount = undefined;
+        if (task.bookingWait?.phase === "ticketPopup") task.bookingWait = undefined;
+        const countControl = findSeatCountControl(snapshot.controls, requestedCount);
+        // A summary behind the dialog can still show the old quantity. For
+        // unmarked chips, explicitly set the requested number once and re-read.
+        const hasPopupSelection = popupSeatCounts(snapshot.controls).size > 0;
+        const needsClick = countControl && !hasPopupSelection &&
+          (task.pendingSeatCount === undefined || countControl.selectionState === "unselected");
+        if (observedCount === requestedCount && !needsClick) {
+          // Keep the click recorded for unmarked chips while the same dialog
+          // is open, including while the user chooses a replacement category.
+          if (hasPopupSelection) task.pendingSeatCount = undefined;
+          if (task.bookingWait?.phase === "quantity") task.bookingWait = undefined;
         } else if (task.pendingSeatCount !== undefined) {
-          await pauseForUser(
-            task,
-            `TaskPilot could not verify ${requestedCount} tickets in BookMyShow. Set the quantity manually, then click Continue.`,
-          );
-          return;
+          return await poll("quantity", `Could not verify ${requestedCount} tickets in the popup. Check the highlighted number and continue.`);
         } else {
-          const countControl = findSeatCountControl(snapshot.controls, requestedCount);
           if (countControl) {
             task.pendingSeatCount = requestedCount;
             await actAndReinspect(task, snapshot, {
@@ -994,20 +1350,11 @@ async function advanceTask(tabId: number) {
           requestedCategory,
           snapshot.text,
         );
-        if (categoryAvailability === "unavailable") {
-          await pauseForUser(
-            task,
-            `The ${requestedCategory} category is unavailable. Choose another category manually or update the request.`,
-          );
-          return;
-        }
         if (categoryAvailability !== "available") {
-          await pauseForUser(
-            task,
-            `TaskPilot cannot verify that ${requestedCategory} is available in BookMyShow. Check the visible category label, then continue.`,
-          );
-          return;
+          return await askForAvailableCategory(task, snapshot);
         }
+        const priceError = checkSeatPrice(task, snapshot, seatCategoryPrice(snapshot.controls, requestedCategory, snapshot.text));
+        if (priceError) return await pauseForUser(task, priceError);
         task.seatCategoryAvailabilityVerified = true;
 
         const categoryState = getSeatCategoryState(
@@ -1024,13 +1371,6 @@ async function advanceTask(tabId: number) {
             return;
           }
           task.pendingSeatCategory = undefined;
-        }
-        if (categoryState === "unavailable") {
-          await pauseForUser(
-            task,
-            `The ${requestedCategory} category is unavailable. Choose another category manually or update the request.`,
-          );
-          return;
         }
         const categoryControl = findSeatCategoryOption(snapshot.controls, requestedCategory);
         if (categoryControl && categoryState !== "selected") {
@@ -1061,7 +1401,7 @@ async function advanceTask(tabId: number) {
           return;
         }
         task.pendingSeatSetupAdvance = true;
-        await save(task, "RUNNING", "Opening the seat map for the requested category.");
+        await save(task, "RUNNING", `Confirmed ${requestedCount} tickets. Opening the seat map to find ${requestedCategory} seats.`);
         const transition = await clickSeatSetupContinueOnce(
           snapshot,
           requestedCategory,
@@ -1075,6 +1415,13 @@ async function advanceTask(tabId: number) {
             wait: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
           },
         );
+        const latest = await readTask();
+        if (latest?.id !== task.id || latest.status !== "RUNNING" || latest.bookingTabId !== tabId) return;
+        const confirmedCount = ticketSummaryCount(transition.snapshot);
+        if (transition.seatMapReady && confirmedCount !== undefined && confirmedCount !== requestedCount) {
+          await pauseForUser(task, `BookMyShow now shows ${confirmedCount} tickets. Check the quantity before selecting seats.`);
+          return;
+        }
         if (!transition.seatMapReady) {
           await pauseForUser(
             task,
@@ -1085,15 +1432,41 @@ async function advanceTask(tabId: number) {
         task.pendingSeatCount = undefined;
         task.pendingSeatCategory = undefined;
         task.pendingSeatSetupAdvance = undefined;
-        await pauseForUser(
-          task,
-          "The canvas seat map is ready. Capture and analyze it before proposing any seat clicks.",
-          "WAITING_FOR_SEAT_ANALYSIS",
-        );
+        if (hasSeatButtons(transition.snapshot,requestedCategory) && !isSeatMapReadyAfterSetup(transition.snapshot,requestedCategory)) {
+          await save(task,"RUNNING","Seat buttons found. Checking your seating preference.");
+          setTimeout(()=>void advanceTask(tabId),500);
+          return;
+        }
+        await searchSeatMap(task);
         return;
       }
 
-      if (!categoryPickerVisible && isSeatMapReadyAfterSetup(snapshot, requestedCategory)) {
+      const summaryCount = ticketSummaryCount(snapshot);
+      const canvasReady = isSeatMapReadyAfterSetup(snapshot, requestedCategory);
+      // A resumed booking can already be on the map. The popup is the
+      // source of availability, even when several tiers have the same price.
+      if (canvasReady && !task.seatCategoryAvailabilityVerified && !task.pendingSeatSetupAdvance &&
+          !task.pendingSeatSelection && !task.selectedSeatLabels?.length) {
+        const message = "Open the Tickets button above the seat map to check this theatre’s categories, then continue.";
+        if (wait?.phase === "ticketPopup") return await poll("ticketPopup", message);
+        const edit = controls.filter(control => control.interactive && !control.href &&
+          /^(?:[1-9]|10)\s+tickets?$/i.test(control.text || control.name));
+        if (edit.length !== 1 || /how many (?:seats|tickets)/i.test(snapshot.text)) {
+          return await pauseForUser(task, message);
+        }
+        begin("ticketPopup", 4500);
+        task.pendingSeatCount = undefined;
+        return await actAndReinspect(task, snapshot, {
+          kind: "click", id: edit[0].id, expectedName: edit[0].name,
+        }, "Opening the ticket popup to verify the quantity and available categories.");
+      }
+      if (summaryCount !== undefined && summaryCount !== requestedCount) {
+        await pauseForUser(task, `BookMyShow shows ${summaryCount} tickets. Set the quantity to ${requestedCount} before continuing.`);
+        return;
+      }
+      const priceError = checkSeatPrice(task, snapshot, priceForPage(task, snapshot));
+      if (priceError) return await pauseForUser(task, priceError);
+      if (canvasReady) {
         const categoryReady = task.seatCategoryAvailabilityVerified === true &&
           (task.seatCategorySelected === true || task.seatCategorySelectionRequired === false);
         if (!categoryReady) {
@@ -1109,11 +1482,7 @@ async function advanceTask(tabId: number) {
         task.pendingSeatCount = undefined;
         task.pendingSeatCategory = undefined;
         task.pendingSeatSetupAdvance = undefined;
-        await pauseForUser(
-          task,
-          "The canvas seat map is ready. Capture and analyze it before proposing any seat clicks.",
-          "WAITING_FOR_SEAT_ANALYSIS",
-        );
+        await searchSeatMap(task);
         return;
       }
 
@@ -1160,6 +1529,16 @@ async function advanceTask(tabId: number) {
 
       const selected = selectedSeatLabels(snapshot.controls);
       task.selectedSeatLabels = selected;
+      if (!task.seatTargetLabels?.length && selected.length && !findBestAdjacentSeatBlock(
+        snapshot.controls, requestedCount, selected, task.request.seatPosition,
+      )) {
+        await pauseForUser(task,"The existing selection does not match your seating request. Check or clear the selected seats in BookMyShow, then continue.");
+        return;
+      }
+      if (task.seatTargetLabels && selected.some(label=>!task.seatTargetLabels!.includes(label))) {
+        await pauseForUser(task,"The selected seats differ from the planned block. Review them manually before continuing.");
+        return;
+      }
       if (task.pendingSeatSelection) {
         if (selected.includes(task.pendingSeatSelection)) {
           task.decisions.push({
@@ -1168,8 +1547,6 @@ async function advanceTask(tabId: number) {
             automatic: true,
             at: new Date().toISOString(),
           });
-          task.pendingSeatSelection = undefined;
-        } else if (selected.length >= requestedCount) {
           task.pendingSeatSelection = undefined;
         } else {
           await pauseForUser(
@@ -1182,7 +1559,7 @@ async function advanceTask(tabId: number) {
       if (requestedSeatCountSatisfied(selected, requestedCount)) {
         await restoreSeatMapZoom(task);
         task.priceBreakdown = {
-          ticketPrice: null,
+          ticketPrice: priceForPage(task, snapshot) ?? null,
           convenienceFee: null,
           taxes: null,
           otherFees: null,
@@ -1206,14 +1583,19 @@ async function advanceTask(tabId: number) {
 
       let targetLabels = task.seatTargetLabels;
       if (!targetLabels?.length) {
-        const block = findBestAdjacentSeatBlock(snapshot.controls, requestedCount, selected);
+        const block = findBestAdjacentSeatBlock(snapshot.controls, requestedCount, selected, task.request.seatPosition);
         targetLabels = block?.map(seat => seat.label);
         if (targetLabels?.length) task.seatTargetLabels = targetLabels;
       }
       const nextLabel = targetLabels?.find(label => !selected.includes(label));
-      const nextSeat = nextLabel
-        ? controls.find(control => !control.disabled && parseSeatLabel(control.name)?.label === nextLabel)
-        : undefined;
+      const verified = targetLabels && findBestAdjacentSeatBlock(
+        snapshot.controls,requestedCount,selected,targetLabels.join(", "),
+      );
+      const nextSeat = verified?.find(seat=>seat.label===nextLabel)?.control;
+      if (targetLabels && !nextSeat) {
+        await pauseForUser(task,"The planned seats changed or are no longer available. Check the map before continuing.");
+        return;
+      }
       if (nextSeat && nextLabel) {
         task.pendingSeatSelection = nextLabel;
         await actAndReinspect(task, snapshot, {
@@ -1224,11 +1606,12 @@ async function advanceTask(tabId: number) {
         return;
       }
 
-      if (await adjustSeatMap(task, tabId)) return;
+      const hasSeatLabels = snapshot.controls.some(control => parseSeatLabel(control.name));
+      if (!hasSeatLabels && await adjustSeatMap(task, tabId)) return;
       await restoreSeatMapZoom(task);
       await pauseForUser(
         task,
-        `TaskPilot could not safely identify ${task.request.ticketCount} adjacent available ${requestedCategory} seats from the seat map. Choose them manually in BookMyShow, then click Continue.`,
+        `Could not verify ${requestedCount} adjacent ${requestedCategory} seats for “${task.request.seatPosition || "Best available"}”. Choose seats manually in BookMyShow, then click Continue.`,
       );
       return;
     }
@@ -1246,17 +1629,16 @@ async function advanceTask(tabId: number) {
       const requestedRange = task.request.timeRange;
       const showtimes = findShowtimeOptions(controls, requestedRange).filter(({ control }) => {
         const showDate = control.href && bookMyShowRouteDate(control.href);
-        const venue = control.venue && normalized(control.venue);
-        const cinema = task.request.cinema && normalized(task.request.cinema);
         return (!control.href || isApprovedBookMyShowUrl(control.href)) &&
           (!showDate || showDate === date) &&
-          (!cinema || venue === cinema || venue === normalized(cinema + " " + city));
+          matchesRequestedVenue(control.venue, task.request);
       });
       const signature = JSON.stringify([snapshot.documentId, snapshot.url,
         showtimes.map(({ control, minutes }) => [minutes, control.href, control.venue, control.selected])]);
       if (!showtimes.length || wait?.phase !== "listings" || wait.signature !== signature) {
         return await poll("listings", "No verified show within " + requestedRange.start + " to " + requestedRange.end +
           (task.request.cinema ? " at " + task.request.cinema : "") +
+          (task.request.location ? " near " + task.request.location : "") +
           " on " + date + ". Select a matching show manually, then click Continue.", signature);
       }
       task.bookingWait = undefined;
@@ -1292,13 +1674,13 @@ async function advanceTask(tabId: number) {
       return;
     }
 
-    if (/\/movies\/[^/]+\/[^/]+/.test(path)) {
+    if (route && !route.listing) {
       if (wait?.phase === "tickets" || wait?.phase === "format" || wait?.phase === "formatOptions") {
         task.languageVerificationPending = true;
         return await poll(wait.phase, versionError);
       }
       const bookTickets = controls.find(control =>
-        control.tag === "button" && normalized(control.name) === "book tickets",
+        control.movieControl === "tickets" || control.tag === "button" && normalized(control.name) === "book tickets",
       );
       if (bookTickets) {
         begin("tickets");
@@ -1309,18 +1691,12 @@ async function advanceTask(tabId: number) {
         }, "Opening showtimes for the requested movie.");
         return;
       }
-      if (/seat|select your seats/i.test(snapshot.text)) {
-        await pauseForUser(
-          task,
-          "The seat map needs visual verification. Select the requested seats manually, then click Continue so TaskPilot can inspect the visible summary.",
-        );
-        return;
-      }
+      return await poll("movieDetails", "Book Tickets is not available for " + movie + ". Check the movie page and continue.");
     }
 
-    const options = findExactMovieLinks(snapshot, task.request.movie).filter(control =>
-      control.href !== undefined && isApprovedBookMyShowUrl(control.href),
-    );
+    const movieError = "Could not find an exact movie result for " + movie + " in " + city + ". Check the title or open the movie and continue.";
+    if (wait?.phase === "movieOpening") return await poll("movieOpening", movieError);
+    const options = findExactMovieLinks(snapshot, movie, city);
     if (options.length > 1) {
       task.decisionOptions = options.map((option, index) => ({
         id: option.href!,
@@ -1332,42 +1708,50 @@ async function advanceTask(tabId: number) {
     }
     if (options.length === 1) {
       const option = options[0];
+      begin("movieOpening");
       await actAndReinspect(task, snapshot, {
         kind: "click",
         id: option.id,
         expectedName: option.name,
+        listingState: listingState(snapshot, option),
       }, `Opening the exact movie listing for ${task.request.movie}.`);
       return;
     }
 
-    const searchButton = controls.find(control =>
-      control.tag === "button" && /search for movies, events, plays, sports and activities/i.test(control.name),
-    );
-    if (searchButton) {
-      await actAndReinspect(task, snapshot, {
-        kind: "click",
-        id: searchButton.id,
-        expectedName: searchButton.name,
-      }, `Opening search for ${task.request.movie}.`);
-      return;
+    const movieSearch = controls.find(control => control.movieControl === "input");
+    const searching = wait?.phase === "movieSearch" || wait?.phase === "moviePrefix";
+    if (searching) {
+      const rows = controls.filter(control => matchesMovieResult(control, movie, language));
+      if (rows.length === 1) {
+        const row = rows[0];
+        begin("movieOpening");
+        return await actAndReinspect(task, snapshot, {
+          kind: "click", id: row.id, expectedName: row.name, listingState: listingState(snapshot, row),
+        }, "Opening the matching movie result for " + movie + ".");
+      }
+      const prefix = movie.split(/\s+/)[0];
+      if (wait.phase === "movieSearch" && Date.now() >= wait.until && movieSearch &&
+          !rows.length && prefix.length >= 4 && prefix !== movie) {
+        begin("moviePrefix");
+        return await actAndReinspect(task, snapshot, {
+          kind: "fill", id: movieSearch.id, expectedName: movieSearch.name, value: prefix,
+        }, "Checking search suggestions for the full title " + movie + ".");
+      }
+      return await poll(wait.phase, movieError);
     }
-    const movieSearch = controls.find(control =>
-      control.tag === "input" && /search.*(movie|film)|movie.*search/i.test(control.name),
-    );
     if (movieSearch) {
-      await actAndReinspect(task, snapshot, {
-        kind: "fill",
-        id: movieSearch.id,
-        expectedName: movieSearch.name,
-        value: task.request.movie,
-      }, `Searching for ${task.request.movie}.`);
-      return;
+      begin("movieSearch", 4000);
+      return await actAndReinspect(task, snapshot, {
+        kind: "fill", id: movieSearch.id, expectedName: movieSearch.name, value: movie,
+      }, "Searching for " + movie + ".");
     }
-
-    await pauseForUser(
-      task,
-      `TaskPilot could not identify a safe next action for ${task.request.movie}. Use BookMyShow to find the exact movie, then click Continue.`,
-    );
+    if (wait?.phase === "movieInput") return await poll("movieInput", movieError);
+    const searchButton = controls.find(control => control.movieControl === "open");
+    if (!searchButton) return await poll("movieControl", movieError);
+    begin("movieInput");
+    return await actAndReinspect(task, snapshot, {
+      kind: "click", id: searchButton.id, expectedName: searchButton.name,
+    }, "Opening search for " + movie + ".");
   } catch (error) {
     const task = await readTask();
     if (task) {
@@ -1379,21 +1763,23 @@ async function advanceTask(tabId: number) {
   }
 }
 
-export async function continueTask() {
+export async function continueTask(autoSelectForTask?: string) {
   const task = await readTask();
   if (!task || !["WAITING_FOR_USER", "LOGIN_HANDOFF", "BLOCKED"].includes(task.status) || task.bookingTabId === undefined) {
     throw new Error("There is no connected browser step waiting to continue.");
   }
+  setSeatAuthorization(task, autoSelectForTask);
   if (task.languageVerificationPending) {
     task.languageVerified = true;
     task.languageVerificationPending = undefined;
   }
+  if (!task.pendingSeatClick && await repairSeatCategory(task)) return task;
   task.pendingQuestion = undefined;
   task.error = undefined;
   await save(task, "RUNNING", "Re-inspecting the current BookMyShow page.");
   await focusBookingTab(task.bookingTabId);
   await advanceTask(task.bookingTabId);
-  return task;
+  return await readTask() || task;
 }
 
 export async function chooseDecisionOption(optionId: string) {
@@ -1427,10 +1813,15 @@ export async function cancelTask() {
   if (!task || ["CANCELLED", "PAYMENT_HANDOFF"].includes(task.status)) {
     throw new Error("There is no cancellable task.");
   }
+  if (preparation?.id === task.id) {
+    preparation.controller.abort();
+    preparation = undefined;
+  }
   await restoreSeatMapZoom(task);
+  seatPreview = undefined;
   task.pendingQuestion = undefined;
   task.decisionOptions = undefined;
-  await save(task, "CANCELLED", "Task cancelled. The BookMyShow tab was left open.");
+  await save(task, "CANCELLED", task.bookingTabId === undefined ? "Task cancelled." : "Task cancelled. The BookMyShow tab was left open.");
   return task;
 }
 

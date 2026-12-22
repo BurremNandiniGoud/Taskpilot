@@ -1,0 +1,19 @@
+.voice-input { margin: 7px 0 10px; }
+.voice-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.voice-controls button, .voice-hint button {
+  display: inline-flex; align-items: center; gap: 6px; width: auto; max-width: 100%;
+  min-height: 34px; margin: 0; padding: 6px 9px; border-radius: 8px;
+  background: white; color: #354362; border: 1px solid #ccd5e2;
+  font: inherit; font-size: 13px; line-height: 1.4; cursor: pointer;
+}
+.voice-controls button:first-child {
+  color: #4338ca; background: #f2f1ff; border-color: #d7d4fc; font-weight: 650;
+}
+.voice-controls button[aria-pressed="true"] {
+  color: #ac1e37; background: #fff1f2; border-color: #ffc4ce;
+}
+.voice-controls :disabled { opacity: .6; cursor: default; }
+.voice-language { margin-left: 3px; color: #53617b; font-size: 13px; }
+.voice-input :focus-visible { outline: 2px solid #4338ca; outline-offset: 2px; }
+.voice-hint { margin-top: 5px; color: #53617b; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.voice-hint button { display: block; margin-top: 6px; }

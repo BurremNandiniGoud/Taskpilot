@@ -1,4 +1,5 @@
 import type { BookingRequest, TimeRange } from "./types.js";
+import { explicitSeatPosition } from "./seat-position.js";
 
 type TimeOfDay = "morning" | "afternoon" | "evening" | "night";
 type TimeOfDayRanges = Record<TimeOfDay, TimeRange>;
@@ -22,7 +23,8 @@ function formatClock(minutes: number) {
 }
 
 export function parseShowtimePreference(value: string, ranges: TimeOfDayRanges): TimeRange | undefined {
-  const text = value.trim().replace(/\b\d{4}-\d{2}-\d{2}\b/g, " ").replace(/[–—]/g, "-");
+  const text = value.trim().replace(/\b\d{4}-\d{2}-\d{2}\b/g, " ").replace(/[–—−]/g, "-")
+    .replace(/\bmidnight\b/gi, "12 AM");
   if (!text) return undefined;
 
   const token = String.raw`(\d{1,2})(?::([0-5]\d))?\s*(a\.?m\.?|p\.?m\.?)?`;
@@ -38,9 +40,14 @@ export function parseShowtimePreference(value: string, ranges: TimeOfDayRanges):
       firstMinute || secondMinute || firstMeridiem || secondMeridiem || rangeMatch[1],
     );
     if (hasUnambiguousTime) {
-      const inheritedMeridiem = secondMeridiem || firstMeridiem;
-      const start = parseClock(first, firstMinute, firstMeridiem, inheritedMeridiem);
-      const end = parseClock(second, secondMinute, secondMeridiem, inheritedMeridiem);
+      const start = parseClock(first, firstMinute, firstMeridiem, +first <= 12 ? secondMeridiem : undefined);
+      let end = parseClock(second, secondMinute, secondMeridiem, +second > 0 && +second <= 12 ? firstMeridiem : undefined);
+      // Showtimes belong to one booking date and both endpoints are inclusive.
+      // Treat "9pm–12pm" like "9pm–12am" only at the end of a late show window.
+      if (start !== undefined && start > 0 && (end === 0 ||
+          (start >= 18 * 60 && end === 12 * 60 && Number(second) === 12))) {
+        end = 23 * 60 + 59;
+      }
       return start === undefined || end === undefined || start > end
         ? undefined
         : { start: formatClock(start), end: formatClock(end) };
@@ -66,6 +73,33 @@ export function parseShowtimePreference(value: string, ranges: TimeOfDayRanges):
 }
 
 export const movieFormats = ["2D", "3D", "IMAX 2D", "IMAX 3D", "4DX 2D", "4DX 3D", "4DX", "EPIQ", "SCREENX"];
+export const commonCategories = ["Gold", "Silver", "Sofa"];
+
+export function validSeatCategory(value?: string | null): value is string {
+  if (!value?.trim() || value.length > 40 || !/\p{L}/u.test(value)) return false;
+  return !/\b(?:[23]\s*[- ]?d|4\s*dx|imax|epiq|screen\s*x|dolby\s*atmos|center|centre|middle|left|right|front|back|tickets?|best available)\b/i.test(value);
+}
+
+export function statedSeatCategory(instruction: string, extracted?: string | null) {
+  const words = " " + instruction.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() + " ";
+  const named = commonCategories.filter(name => words.includes(" " + name.toLowerCase() + " "));
+  if (named.length > 1 || /\b(?:not|avoid|except|no)\s+(?:the\s+)?(?:gold|silver|sofa)\b/i.test(instruction)) return null;
+  if (validSeatCategory(extracted) && words.includes(" " + extracted.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() + " ")) {
+    return extracted;
+  }
+  if (named.length === 1 && !/\b(?:movie|film)\s+(?:called\s+)?(?:gold|silver|sofa)\b/i.test(instruction)) return named[0];
+  return null;
+}
+
+// Never interpret the digit from "2D" or "3D" as a ticket count.
+export function explicitTicketCount(instruction: string) {
+  const names = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+  const counts = new Set<number>();
+  for (const match of instruction.toLowerCase().matchAll(/\b(10|[1-9]|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:(?:gold|silver|sofa|center|centre|adjacent|[23]d|adult)\s+){0,3}(?:seats?|tickets?)\b/g)) {
+    counts.add(Number(match[1]) || names.indexOf(match[1]));
+  }
+  return counts.size === 1 ? [...counts][0] : undefined;
+}
 
 export function explicitFormat(text: string) {
   const formats = [...text.toUpperCase().matchAll(/\b(?:(?:IMAX|4DX)\s+)?[23]\s*D\b|\b(?:EPIQ|4DX|SCREENX)\b/g)]
@@ -79,15 +113,15 @@ export function normalizeExplicitPreferences(
   ranges: TimeOfDayRanges,
 ): BookingRequest {
   const promptWords = ` ${instruction.toLocaleLowerCase().replace(/[^a-z0-9]+/g, " ").trim()} `;
-  const categoryWords = request.seatCategory
-    ? ` ${request.seatCategory.toLocaleLowerCase().replace(/[^a-z0-9]+/g, " ").trim()} `
-    : "";
+  const ticketCount = explicitTicketCount(instruction) ?? request.ticketCount;
   return {
     ...request,
+    ticketCount,
+    seatPosition: explicitSeatPosition(instruction, ticketCount),
     language: request.language && promptWords.includes(" " + request.language.trim().toLowerCase() + " ")
       ? request.language : null,
     format: explicitFormat(instruction),
     timeRange: parseShowtimePreference(instruction, ranges) || null,
-    seatCategory: categoryWords && promptWords.includes(categoryWords) ? request.seatCategory : null,
+    seatCategory: statedSeatCategory(instruction, request.seatCategory),
   };
 }

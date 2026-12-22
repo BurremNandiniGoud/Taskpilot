@@ -5,6 +5,8 @@ import {
   getSeatCategoryAvailability,
   isSeatSetupPicker,
   selectedSeatCount,
+  parseSeatLabel,
+  getSeatCategoryState,
 } from "../shared/seat-selection";
 import { isBookMyShowSeatLayoutRoute } from "../shared/bookmyshow-route";
 
@@ -17,6 +19,13 @@ export interface SeatSetupTransitionDependencies {
 export interface SeatSetupTransitionResult {
   snapshot: PageSnapshot;
   seatMapReady: boolean;
+}
+
+export function hasSeatButtons(snapshot:PageSnapshot, category:string) {
+  return isBookMyShowSeatLayoutRoute(snapshot.url) &&
+    !isSeatSetupPicker(snapshot.controls,category,snapshot.text) &&
+    getSeatCategoryState(snapshot.controls,category)==="selected" &&
+    snapshot.controls.some(c=>c.interactive && !c.disabled && c.availability==="available" && parseSeatLabel(c.name));
 }
 
 export function isSeatMapReadyAfterSetup(snapshot: PageSnapshot, category: string) {
@@ -63,7 +72,7 @@ export async function clickSeatSetupContinueOnce(
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt > 0) await dependencies.wait(350);
     snapshot = await dependencies.inspect();
-    const seatMapReady = isSeatMapReadyAfterSetup(snapshot, category);
+    const seatMapReady = isSeatMapReadyAfterSetup(snapshot, category) || hasSeatButtons(snapshot,category);
     if (seatMapReady) return { snapshot, seatMapReady: true };
   }
   return { snapshot, seatMapReady: false };

@@ -44,6 +44,6 @@ test("dispatches exactly one guarded pointer gesture sequence to the canvas", ()
     else Reflect.deleteProperty(globalThis, "MouseEvent");
   }
 
-  assert.deepEqual(events.map(event => event.type), ["pointermove", "pointerdown", "pointerup", "click"]);
+  assert.deepEqual(events.map(event => event.type), ["pointermove", "mousemove", "pointerdown", "mousedown", "pointerup", "mouseup", "click"]);
   assert.ok(events.every(event => (event as MouseEvent).clientX === 325 && (event as MouseEvent).clientY === 210));
 });

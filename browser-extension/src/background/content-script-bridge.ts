@@ -4,6 +4,7 @@ export { isSafeWebPageUrl } from "../shared/page-url.js";
 
 export type ContentScriptMessage =
   | { type: "TASKPILOT_OBSERVE" }
+  | { type: "TASKPILOT_SEAT_IMAGE"; expectedUrl: string }
   | { type: "TASKPILOT_OBSERVE_GENERIC" }
   | {
       type: "TASKPILOT_SEAT_POINTER";

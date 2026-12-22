@@ -9,13 +9,13 @@
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "allowSyntheticDefaultImports": true,
     "useDefineForClassFields": true
   },
   "include": [
     "browser-extension/src/**/*.ts",
     "browser-extension/src/**/*.tsx",
-    "test/extension-ai.test.ts",
-    "test/extension-settings.test.ts"
+    "test/extension-*.test.ts"
   ]
 }

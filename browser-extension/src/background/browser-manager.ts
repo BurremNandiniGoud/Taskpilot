@@ -34,7 +34,7 @@ export function sendContentScriptMessage(
 export async function openBookingTab() {
   const tab = await chrome.tabs.create({ url: BOOKMYSHOW_HOME, active: true });
   if (tab.id === undefined) throw new Error("Chrome did not return an ID for the BookMyShow tab.");
-  await chrome.sidePanel.setOptions({ tabId: tab.id, path: "sidepanel.html", enabled: true });
+  // Inherit the window's live panel. A tab override creates a second instance.
   return tab.id;
 }
 
@@ -122,7 +122,15 @@ export async function captureBookingScreenshot(
   return captureSeatMapScreenshot(tabId, expectedUrl, {
     getTab: id => chrome.tabs.get(id),
     getActiveTab: async windowId => (await chrome.tabs.query({ active: true, windowId }))[0],
-    captureVisibleTab: windowId => chrome.tabs.captureVisibleTab(windowId, { format: "png" }),
+    captureVisibleTab: async windowId => {
+      const result = await sendContentScriptMessage(tabId, { type: "TASKPILOT_SEAT_IMAGE", expectedUrl });
+      if (!isRecord(result)) throw new Error("Refresh BookMyShow to load the current TaskPilot connector.");
+      if (typeof result.error === "string") throw new Error(result.error);
+      if (typeof result.dataUrl === "string" && result.dataUrl.startsWith("data:image/png;base64,")) {
+        return result.dataUrl;
+      }
+      return chrome.tabs.captureVisibleTab(windowId, { format: "png" });
+    },
     observeTab: async id => {
       const observation = await inspectBookingTab(id);
       if (observation.sensitiveFields ||

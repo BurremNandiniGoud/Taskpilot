@@ -1,4 +1,5 @@
 import express from "express";
+import { attachAgent } from "./agent/session.ts";
 import { createServer } from "node:http";
 import { Server } from "socket.io";
 
@@ -65,6 +66,7 @@ function isExtensionResponse(value: unknown) {
 }
 
 io.on("connection", socket => {
+  attachAgent(socket);
   const outstanding = new Map<string, ReturnType<typeof setTimeout>>();
 
   socket.on("task-command", (input: unknown) => {

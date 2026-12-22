@@ -20,13 +20,17 @@ test("extension source is a complete Manifest V3 package", () => {
   assert.ok(manifest.permissions.includes("sidePanel"));
   assert.ok(manifest.permissions.includes("scripting"));
   assert.ok(manifest.permissions.includes("activeTab"));
+  assert.ok(manifest.optional_host_permissions.includes("https://www.youtube.com/*"));
+  assert.ok(!manifest.host_permissions.includes("https://www.youtube.com/*"));
   assert.ok(manifest.host_permissions.includes("https://api.openai.com/*"));
   assert.ok(manifest.host_permissions.includes("https://generativelanguage.googleapis.com/*"));
   assert.deepEqual(manifest.externally_connectable, {
     matches: ["http://127.0.0.1:5173/*"],
   });
   for (const script of manifest.content_scripts.flatMap((entry: { js: string[] }) => entry.js)) {
-    assert.ok(existsSync(new URL(script, extensionRoot)), `${script} exists`);
+    const source = script === "classroom-bridge.js" ? "src/content/classroom-bridge.ts" :
+      script === "content.js" ? "src/content/content.ts" : script;
+    assert.ok(existsSync(new URL(source, extensionRoot)), `${source} exists`);
   }
 });
 
@@ -38,9 +42,13 @@ test("built extension contains every manifest page and script", () => {
   const builtManifestPath = new URL("manifest.json", builtRoot);
   if (!existsSync(builtManifestPath)) return;
   const builtManifest = JSON.parse(readFileSync(builtManifestPath, "utf8"));
+  for (const entry of builtManifest.content_scripts) {
+    for (const script of entry.js) assert.ok(existsSync(new URL(script, builtRoot)), script);
+  }
   assert.deepEqual(builtManifest.externally_connectable, manifest.externally_connectable);
   assert.deepEqual(builtManifest.permissions, manifest.permissions);
   assert.deepEqual(builtManifest.host_permissions, manifest.host_permissions);
+  assert.deepEqual(builtManifest.optional_host_permissions, manifest.optional_host_permissions);
   const sidePanelHtml = readFileSync(new URL(builtManifest.side_panel.default_path, builtRoot), "utf8");
   assert.match(sidePanelHtml, /assets\/app-.*\.js/);
   assert.match(sidePanelHtml, /load <code>dist<\/code>/);

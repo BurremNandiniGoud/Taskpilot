@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { clickSeatSetupContinueOnce } from "../browser-extension/src/background/seat-setup-transition.js";
-import { findShowtimeOptions, controlMinutes, listingState } from "../browser-extension/src/shared/showtime-selection.js";
+import { confirmedBookingShow, findShowtimeOptions, controlMinutes, listingState, matchesRequestedVenue } from "../browser-extension/src/shared/showtime-selection.js";
 import {
+  availableSeatCategories,
   findBestAdjacentSeatBlock,
   findSeatCountControl,
   findSeatCountRangeControl,
@@ -10,6 +11,7 @@ import {
   findSeatSetupContinueControl,
   diagnoseSeatSetup,
   getSeatCategoryAvailability,
+  seatCategoryPrice,
   getSeatCategoryState,
   isSeatSetupPicker,
   prioritizeSeatSetupControls,
@@ -24,6 +26,60 @@ import type { BrowserAction, PageControl, PageSnapshot } from "../browser-extens
 function control(id: number, name: string, options: Partial<PageControl> = {}): PageControl {
   return { id, tag: "button", name, disabled: false, ...options };
 }
+
+test("venue matching requires the requested branch and area", () => {
+  const request = { city: "Hyderabad", cinema: "AMB Cinemas", location: "Gachibowli" };
+  assert.ok(matchesRequestedVenue("AMB Cinemas: Gachibowli, Hyderabad", request));
+  assert.ok(!matchesRequestedVenue("AMB Cinemas: Kondapur, Hyderabad", request));
+  assert.ok(!matchesRequestedVenue("Other Cinema, Gachibowli", request));
+  assert.ok(!matchesRequestedVenue(undefined, request));
+});
+
+test("confirms the cinema, date and time line separately from other available times", () => {
+  const url = "https://in.bookmyshow.com/movies/sare/seat-layout/ET1/ANST/3854/20261214";
+  const header = "Asian Nithin Sitara: Sangareddy | Mon, 14 December, 2026 | 06:00 PM";
+  const text = header + "\n2 Tickets\n06:00 PM\n09:00 PM\nHow many seats?";
+  const matches = (body:string,controls:PageControl[]=[]) => confirmedBookingShow(
+    {url,text:body,controls}, "2026-12-14", {minutes:1080,href:url});
+  assert.equal(matches(text),true);
+  assert.equal(matches(text.replaceAll(" | ", "\n|\u00a0")),true);
+  assert.equal(matches(text.replace("14 December", "15 December")),false);
+  assert.equal(matches(text.replace("06:00 PM","09:00 PM")),false);
+  assert.equal(matches(text,[control(8,"09:00 PM",{selected:true})]),false);
+  assert.equal(matches("06:00 PM\n09:00 PM"),false);
+  assert.equal(matches("06:00 PM\n09:00 PM",[control(8,"06:00 PM",{selected:true})]),true);
+});
+
+test("the highlighted popup quantity wins over the stale edit button behind it", () => {
+  const summary = control(1,"2 Tickets");
+  const four = control(2,"4",{selected:true});
+  const two = control(3,"2",{selected:false});
+  assert.equal(selectedSeatCount({controls:[summary,four,two]}),4);
+  assert.equal(findSeatCountControl([summary,four],2),undefined);
+  assert.equal(findSeatCountControl([summary,four,two],2)?.id,3);
+  assert.equal(selectedSeatCount({controls:[],text:"2 Tickets\nHow many seats?"}),2);
+  assert.equal(selectedSeatCount({controls:[summary,four,{...two,selected:true}]}),undefined);
+});
+
+test("uses map coordinates for sides and the screen direction for front and back", () => {
+  const seats = ["A","B"].flatMap((row,y)=>Array.from({length:6},(_,x)=>
+    control(y*6+x, row+(x+1), {seatX: 6-x, seatY: y, availability:"available"})));
+  const choose = (position:string) => findBestAdjacentSeatBlock(seats,2,[],position)?.map(s=>s.label);
+  assert.deepEqual(choose("Right"),["A1","A2"]);
+  assert.deepEqual(choose("Center"),["A3","A4"]);
+  assert.deepEqual(choose("Left"),["A5","A6"]);
+  assert.deepEqual(choose("Row B"),["B3","B4"]);
+  assert.equal(choose("Front"),undefined);
+  seats[0].screenEdge="bottom";
+  assert.deepEqual(choose("Front"),["B3","B4"]);
+  assert.deepEqual(choose("Back"),["A3","A4"]);
+  seats[0].screenEdge="top";
+  assert.deepEqual(choose("Front"),["A3","A4"]);
+  assert.deepEqual(choose("B1, B2"),["B1","B2"]);
+  seats[6].availability="unavailable";
+  assert.equal(choose("B1, B2"),undefined);
+  assert.equal(choose("Row C"),undefined);
+});
 
 const screenshotPopupText = [
   "Alias Rukmini - Telugu",
@@ -130,6 +186,41 @@ test("recognizes the screenshot popup from text when category rows are absent fr
   const quantityPopup = diagnoseSeatSetup(snapshot.controls, "Gold", popupWithoutCategoryText);
   assert.equal(quantityPopup.detected, true);
   assert.equal(quantityPopup.categoryAvailability, "unknown");
+});
+
+test("Filling Fast belongs only to the exact priced tier in the open quantity dialog", () => {
+  const popup = "₹295 GOLD\nAVAILABLE\nHow many seats?\n1 2 3 4 5 6\n" +
+    "PLATINUM\n₹350\nSOLD OUT\nGOLD\n₹295\nFILLING FAST\nLOUNGERS\n₹295\nSOLD OUT\nSelect Seats";
+  assert.equal(getSeatCategoryAvailability([], "Gold", popup), "available");
+  assert.equal(seatCategoryPrice([], "Gold", popup), 295);
+  assert.equal(seatCategoryPrice([], "Gold", popup.replace("GOLD\n₹295", "GOLD PLUS\n₹295")), undefined);
+  assert.equal(seatCategoryPrice([control(4, "Gold ₹310")], "Gold", popup), undefined);
+  assert.equal(getSeatCategoryAvailability([], "Gold", popup.replace("₹295\nFILLING", "₹295FILLING")), "available");
+  assert.equal(getSeatCategoryAvailability([], "Gold", popup.replace("FILLING FAST", "Filling\nFast")), "available");
+  assert.equal(getSeatCategoryAvailability([], "Platinum", popup), "unavailable");
+  assert.equal(getSeatCategoryAvailability([], "Loungers", popup), "unavailable");
+  assert.equal(getSeatCategoryAvailability([], "Gold", popup.replace("FILLING FAST", "SOLD OUT")), "unavailable");
+  assert.equal(getSeatCategoryAvailability([], "Gold", popup.replace("FILLING FAST", "")), "unknown");
+  assert.equal(getSeatCategoryAvailability([], "Gold", popup.replaceAll("GOLD", "GOLD PLUS")), "unknown");
+  assert.equal(getSeatCategoryAvailability([control(1, "GOLD ₹295 FILLING FAST", {role:"row", interactive:false})], "Gold"), "available");
+});
+
+test("offers only categories confirmed available for this theatre, including multi-word labels", () => {
+  const popup = "GOLD ₹200 AVAILABLE\nHow many seats?\n1 2 3 4 5 6\n" +
+    "BOX\n₹150\nSOLD OUT\nBALCONY\n₹150\nAVAILABLE\nDRESS CIRCLE\n₹80\nAVAILABLE\n" +
+    "Book the Bestseller Seats in this cinema at no extra cost!\nSelect Seats\n₹150 GOLD\nAVAILABLE";
+  const options = [{ name: "Balcony", price: 150 }, { name: "Dress Circle", price: 80 }];
+  assert.deepEqual(availableSeatCategories([], popup), options);
+  assert.deepEqual(availableSeatCategories([], "How many seats? 1 2 3 BOX ₹150 SOLD OUT BALCONY ₹150 FILLING FAST DRESS CIRCLE ₹80 AVAILABLE Select Seats"), options);
+  assert.deepEqual(availableSeatCategories([], popup.replace("BALCONY\n₹150\nAVAILABLE", "BALCONY\n₹150")), [options[1]]);
+  assert.deepEqual(availableSeatCategories([control(1,"Balcony ₹150 SOLD OUT")], popup), [options[1]]);
+  assert.deepEqual(availableSeatCategories([
+    control(1, "Box ₹150", {disabled:true}), control(2, "Balcony ₹150", {availability:"available"}),
+    control(3, "Dress Circle ₹80 AVAILABLE", {role:"row", interactive:false}),
+  ], ""), options);
+  assert.equal(getSeatCategoryAvailability([], "Gold", popup), "unknown");
+  assert.equal(getSeatCategoryAvailability([], "Dress Circle", popup), "available");
+  assert.equal(seatCategoryPrice([], "Dress Circle", popup), 80);
 });
 
 test("clicks Select Seats once, then verifies a fresh seat-map observation without payment", async () => {
@@ -274,6 +365,7 @@ test("does not infer an active category from its visible heading or price", () =
 
 test("does not mistake an unselected class for a selected state", () => {
   assert.equal(selectionStateFromSignals(null, null, null, "seat unselected"), "unselected");
+  assert.equal(selectionStateFromSignals(null, null, null, "chip not-selected"), "unselected");
   assert.equal(selectionStateFromSignals(null, null, null, "seat-selected"), "selected");
   assert.equal(selectionStateFromSignals("false", null, null, "seat selected"), "unselected");
   assert.equal(selectionStateFromSignals(null, null, null, "", "true"), "selected");

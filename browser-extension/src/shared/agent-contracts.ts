@@ -72,9 +72,13 @@ export interface BrowserControl {
   selected?: boolean;
   selectionState?: "selected" | "unselected" | "unknown";
   availability?: "available" | "unavailable" | "unknown";
+  seatX?: number;
+  seatY?: number;
+  screenEdge?: "top" | "bottom";
   bookingDate?: string;
   venue?: string;
   formatLanguage?: string;
+  movieControl?: "open" | "input" | "result" | "tickets";
   cityLabel?: boolean;
   interactive?: boolean;
   value?: string;
@@ -142,6 +146,8 @@ export interface VisualSeatCandidate {
 }
 
 export interface SeatMapProposal {
+  verifyBoxes?: boolean;
+  rowsCutOffBelow?: boolean;
   url: string;
   observationId: string;
   geometryFingerprint: string;
@@ -194,9 +200,13 @@ const BrowserControlSchema = z.object({
   selected: z.boolean().optional(),
   selectionState: z.enum(["selected", "unselected", "unknown"]).optional(),
   availability: z.enum(["available", "unavailable", "unknown"]).optional(),
+  seatX: z.number().finite().optional(),
+  seatY: z.number().finite().optional(),
+  screenEdge: z.enum(["top","bottom"]).optional(),
   bookingDate: z.string().max(10).optional(),
   venue: z.string().max(160).optional(),
   formatLanguage: z.string().max(80).optional(),
+  movieControl: z.enum(["open", "input", "result", "tickets"]).optional(),
   cityLabel: z.boolean().optional(),
   interactive: z.boolean().optional(),
   value: z.string().max(200).optional(),

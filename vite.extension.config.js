@@ -23,6 +23,7 @@ export default defineConfig({
         sidepanel: resolve(extensionRoot, "sidepanel.html"),
         options: resolve(extensionRoot, "options.html"),
         "service-worker": resolve(extensionRoot, "src/background/service-worker.ts"),
+        "classroom-bridge": resolve(extensionRoot, "src/content/classroom-bridge.ts"),
       },
       output: {
         entryFileNames: "[name].js",

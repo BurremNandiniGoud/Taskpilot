@@ -1,6 +1,10 @@
 import type { PageControl } from "./types.js";
+import { preferredBlock } from "./seat-position.js";
+import { validSeatCategory } from "./booking-preferences.js";
 
 export interface SeatOption {
+  x?:number;
+  y?:number;
   control: PageControl;
   row: string;
   number: number;
@@ -37,8 +41,8 @@ function categoryLabel(value: string) {
     "available", "unavailable", "sold", "booked", "selected", "unselected",
     "active", "inactive", "reserved", "blocked", "price", "rs", "inr",
   ]);
-  return normalized(value).split(" ")
-    .filter(word => !/^\d+(?:\.\d+)?$/.test(word) && !metadata.has(word))
+  return normalized(value.replace(/\b(rs\.?|inr)(?=\d)/gi, "$1 ")).replace(/\b(?:filling fast|almost full|sold out|not available|vacant|occupied)\b/g, " ").split(" ")
+    .filter(word => word && !/^\d+(?:\.\d+)?$/.test(word) && !metadata.has(word))
     .join(" ");
 }
 
@@ -75,24 +79,24 @@ export function selectionStateFromSignals(
   }
   if (ariaCurrent && ariaCurrent !== "false") return "selected";
   const classes = className.split(/\s+/);
+  if (classes.some(value => /(^|[-_])(unselected|unchecked|inactive|not[-_]selected|not[-_]checked)([-_]|$)/i.test(value))) {
+    return "unselected";
+  }
   if (classes.some(value => /(^|[-_])(selected|checked|active|current)([-_]|$)/i.test(value))) {
     return "selected";
-  }
-  if (classes.some(value => /(^|[-_])(unselected|unchecked|inactive|not-selected|not-checked)([-_]|$)/i.test(value))) {
-    return "unselected";
   }
   return "unknown";
 }
 
 export function parseSeatLabel(name: string): { row: string; number: number; label: string } | undefined {
-  const rowFirst = name.match(/\brow\s+([a-z]{1,3})\s*[,;:-]?\s*seat\s*(\d{1,2})\b/i);
-  const seatFirst = name.match(/\bseat\s+([a-z]{1,3})\s*[- ]?\s*(\d{1,2})\b/i);
-  const compact = name.trim().match(/^(?:selected\s+)?([a-z]{1,3})\s*[- ]?\s*(\d{1,2})(?:\s*\(?\s*(?:selected|available)\s*\)?)?$/i);
+  const rowFirst = name.match(/\brow\s+([a-z]{1,3})\s*[,;:-]?\s*seat\s*(\d{1,3})\b/i);
+  const seatFirst = name.match(/\bseat\s+([a-z]{1,3})\s*[- ]?\s*(\d{1,3})\b/i);
+  const compact = name.trim().match(/^(?:selected\s+)?([a-z]{1,3})\s*[- ]?\s*(\d{1,3})(?:\s*\(?\s*(?:selected|available)\s*\)?)?$/i);
   const match = rowFirst || seatFirst || compact;
   if (!match) return undefined;
   const row = (match[1] || "").toUpperCase();
   const number = Number(match[2]);
-  if (!/^[A-Z]{1,3}$/.test(row) || number < 1 || number > 99) return undefined;
+  if (!/^[A-Z]{1,3}$/.test(row) || number < 1 || number > 999) return undefined;
   return { row, number, label: `${row}${number}` };
 }
 
@@ -116,11 +120,48 @@ export function getSeatCategoryAvailability(
 ): SeatCategoryAvailability {
   const matches = matchingCategoryControls(controls, category);
   if (matches.some(isUnavailable)) return "unavailable";
+  const statuses = pageTextCategoryRows(pageText).filter(row => matchesCategory(row, category)).map(availabilityStatus);
+  if (statuses.includes("unavailable")) return "unavailable";
   if (matches.some(control =>
     control.availability === "available" ||
-    /\b(available|vacant)\b/i.test(controlText(control)),
+    availabilityStatus(controlText(control)) === "available",
   )) return "available";
-  return pageTextCategoryAvailability(pageText, category);
+  return statuses.includes("available") ? "available" : "unknown";
+}
+
+export function seatCategoryPrice(controls: PageControl[], category: string, pageText: string) {
+  const rows = [
+    ...pageTextCategoryRows(pageText).filter(row => matchesCategory(row, category)),
+    ...matchingCategoryControls(controls, category).map(controlText),
+  ];
+  const prices = new Set<number>();
+  for (const row of rows) {
+    for (const match of row.matchAll(/(?:₹|rs\.?|inr)\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/gi)) {
+      prices.add(Number(match[1].replaceAll(",", "")));
+    }
+  }
+  return prices.size === 1 ? [...prices][0] : undefined;
+}
+
+export function availableSeatCategories(controls: PageControl[], pageText: string) {
+  const rows = [
+    ...pageTextCategoryRows(pageText),
+    ...controls.filter(control => {
+      const text = controlText(control);
+      const row = control.role === "row" || control.role === "option" || control.tag === "tr";
+      const prices = text.match(/(?:₹|rs\.?|inr)\s*\d/gi)?.length ?? 0;
+      return (row || isInteractive(control)) && !parseSeatLabel(text) &&
+        (prices === 1 || (prices === 0 && row && control.availability === "available"));
+    }).map(controlText),
+  ];
+  const names = new Set(rows.map(categoryLabel).filter(validSeatCategory));
+  return [...names].flatMap(name => {
+    if (getSeatCategoryAvailability(controls, name, pageText) !== "available") return [];
+    return [{
+      name: name.replace(/\b\w/g, letter => letter.toUpperCase()),
+      price: seatCategoryPrice(controls, name, pageText),
+    }];
+  });
 }
 
 export function findSeatCategoryOption(controls: PageControl[], category: string) {
@@ -142,7 +183,7 @@ export function getSeatCategoryState(
     if (actionable.some(control =>
       control.selectionState === "unselected" ||
       control.availability === "available" ||
-      /\bavailable\b/i.test(controlText(control)),
+      availabilityStatus(controlText(control)) === "available",
     )) return "unselected";
     return "ambiguous";
   }
@@ -174,55 +215,48 @@ function quantityOptions(controls: PageControl[]) {
   ))].sort((left, right) => left - right);
 }
 
-const availableLabels = new Set(["available", "vacant"]);
-const unavailableLabels = new Set(["unavailable", "sold", "booked", "occupied", "reserved", "blocked"]);
+function availabilityStatus(value: string): SeatCategoryAvailability {
+  const text = normalized(value);
+  if (/\b(unavailable|not available|sold|booked|occupied|reserved|blocked)\b/.test(text)) return "unavailable";
+  return /\b(available|vacant|almost full|filling fast)\b/.test(text) ? "available" : "unknown";
+}
 
-function pageTextCategoryAvailability(pageText: string, category: string): SeatCategoryAvailability {
-  const wanted = normalized(category).split(" ").filter(Boolean);
-  if (!wanted.length || !pageText) return "unknown";
-  const lines = pageText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+function pageTextCategoryRows(pageText: string): string[] {
+  if (!pageText) return [];
+  // Ignore the map and its legend behind the open dialog. Some layouts put
+  // every tier on one line, others split the price and status across lines.
+  const popup = pageText.split(/how many (?:seats|tickets)\s*\??/i).at(-1)!;
+  const lines = popup.split(/(?:select|choose) (?:your )?seats/i)[0]
+    .replace(/(₹|\brs\.?|\binr)\s+(?=\d)/gi, "$1 ")
+    .replace(/(\d)(?=filling|almost|sold|not available|available|unavailable)/gi, "$1 ")
+    .replace(/\b(filling|almost|sold|not)\s+(fast|full|out|available)\b/gi, "$1 $2")
+    .replace(/\b(filling fast|almost full|sold out|not available|unavailable|available|vacant|booked|occupied|reserved|blocked)\b/gi, "$1\n")
+    .split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const isPriceLine = (line: string) =>
     /(?:₹|rs\.?|inr)\s*\d/i.test(line) ||
-    /^\d+(?:\.\d+)?$/.test(normalized(line));
-  const statusOnLine = (line: string): SeatCategoryAvailability => {
-    const words = normalized(line).split(" ").filter(Boolean);
-    if (words.some(word => unavailableLabels.has(word)) ||
-        words.some((word, index) => word === "not" && words[index + 1] === "available")) {
-      return "unavailable";
-    }
-    return words.some(word => availableLabels.has(word)) ? "available" : "unknown";
-  };
+    /^\d+(?:\.\d+)?$/.test(line) || /^\d+$/.test(normalized(line));
 
+  const rows: string[] = [];
   for (let start = 0; start < lines.length; start++) {
-    const labelWords = normalized(lines[start]).split(" ").filter(Boolean);
-    const matchesCategory = labelWords.some((_, index) =>
-      wanted.every((word, offset) => labelWords[index + offset] === word),
-    );
-    if (!matchesCategory) continue;
-
-    const priceIndex = lines.findIndex((line, index) =>
-      index >= start && index <= start + 1 && isPriceLine(line),
-    );
-    if (priceIndex < 0) continue;
-
-    const inlineStatus = statusOnLine(lines[priceIndex]);
-    if (inlineStatus !== "unknown") return inlineStatus;
-
-    for (let index = priceIndex + 1; index < Math.min(lines.length, priceIndex + 5); index++) {
-      if (isPriceLine(lines[index])) break;
-      const status = statusOnLine(lines[index]);
-      if (status !== "unknown") return status;
-      if (lines[index + 1] && isPriceLine(lines[index + 1])) break;
+    if (!categoryLabel(lines[start])) continue;
+    const price = isPriceLine(lines[start]) ? start : start + 1;
+    if (!lines[price] || !isPriceLine(lines[price])) continue;
+    if (price !== start && categoryLabel(lines[price])) continue;
+    let row = lines.slice(start, price + 1).join(" ");
+    if (availabilityStatus(row) === "unknown" && lines[price + 1] &&
+        availabilityStatus(lines[price + 1]) !== "unknown" && !categoryLabel(lines[price + 1])) {
+      row += " " + lines[price + 1];
     }
+    rows.push(row);
   }
-  return "unknown";
+  return rows;
 }
 
 export function seatSetupControlPriority(control: PageControl) {
   const text = controlText(control);
   if (isSelectSeatsLabel(text)) return 100;
   if ((control.role === "row" || control.role === "option" || control.tag === "tr") &&
-      /\b(available|unavailable|vacant|sold)\b/i.test(text) &&
+      availabilityStatus(text) !== "unknown" &&
       /(?:₹|rs\.?|inr)\s*\d/i.test(text)) return 90;
   if (control.role === "slider" || control.inputType === "range" ||
       control.role === "radio" || control.inputType === "radio" ||
@@ -275,15 +309,16 @@ export function diagnoseSeatSetup(
   );
   const categories = controls.filter(control =>
     (control.role === "row" || control.role === "option" || control.tag === "tr") &&
-    /\b(available|unavailable|vacant|sold)\b/i.test(controlText(control)) &&
+    availabilityStatus(controlText(control)) !== "unknown" &&
     /(?:₹|rs\.?|inr)\s*\d/i.test(controlText(control)),
   );
-  const quantitySelectorDetected = detectedQuantityOptions.length > 0 || sliderDetected;
+  const quantitySelectorDetected = detectedQuantityOptions.length > 0 || sliderDetected ||
+    /\bhow many (?:seats|tickets)\b/i.test(pageText);
   const categoryAvailability = requestedCategory
     ? getSeatCategoryAvailability(controls, requestedCategory, pageText)
     : categories.some(control =>
         control.availability === "available" ||
-        /\b(available|vacant)\b/i.test(controlText(control)),
+        availabilityStatus(controlText(control)) === "available",
       ) ? "available" : "unknown";
   const categorySelection = requestedCategory
     ? getSeatCategoryState(controls, requestedCategory)
@@ -314,6 +349,8 @@ export function findSeatCountControl(controls: PageControl[], count: number) {
   const eligible = controls.filter(control =>
     isQuantityChoice(control) &&
     !control.disabled &&
+    (!/^\d{1,2}\s+tickets?$/i.test(controlText(control)) ||
+      control.role === "radio" || control.role === "option" || control.inputType === "radio") &&
     quantityCount(control) === count,
   );
   return eligible.find(control => normalized(controlText(control)) === String(count)) ||
@@ -327,25 +364,34 @@ export function findSeatCountRangeControl(controls: PageControl[]) {
   return controls.find(control => !control.disabled && control.inputType === "range");
 }
 
-export function selectedSeatCount(snapshot: { controls: PageControl[] }) {
+export function ticketSummaryCount(snapshot: { controls: PageControl[]; text?: string }) {
   const ticketSummary = snapshot.controls
-    .map(control => controlText(control).match(/^\s*(\d{1,2})\s+tickets?\s*$/i))
-    .find(Boolean);
-  if (ticketSummary) return Number(ticketSummary[1]);
+    .map(control => controlText(control).match(/^\s*(10|[1-9])\s+tickets?\s*$/i))
+    .find(Boolean) || snapshot.text?.match(/^\s*(10|[1-9])\s+tickets?\s*$/im);
+  return ticketSummary ? Number(ticketSummary[1]) : undefined;
+}
 
-  const valueControl = snapshot.controls.find(control =>
+export function popupSeatCounts(controls: PageControl[]) {
+  // The edit button behind a modal may still show the previous quantity.
+  const values = new Set(controls.filter(control =>
     (control.inputType === "range" || control.role === "slider" ||
       control.inputType === "number" || control.role === "spinbutton") &&
     control.value !== undefined &&
     /^\d{1,2}$/.test(control.value),
-  );
-  if (valueControl?.value !== undefined) return Number(valueControl.value);
+  ).map(control => Number(control.value)));
+  for (const control of controls) {
+    if (!control.selected && control.selectionState !== "selected") continue;
+    if (/^\d{1,2}\s+tickets?$/i.test(controlText(control)) && !["radio","option"].includes(control.role || "")) continue;
+    const count = quantityCount(control);
+    if (count !== undefined) values.add(count);
+  }
+  return values;
+}
 
-  const selectedNumber = snapshot.controls.find(control =>
-    (control.selected || control.selectionState === "selected") &&
-    quantityCount(control) !== undefined,
-  );
-  return selectedNumber ? quantityCount(selectedNumber) : undefined;
+export function selectedSeatCount(snapshot: { controls: PageControl[]; text?: string }) {
+  const values = popupSeatCounts(snapshot.controls);
+  if (values.size > 1) return undefined;
+  return values.size ? [...values][0] : ticketSummaryCount(snapshot);
 }
 
 export function requestedSeatCountSatisfied(labels: string[], count: number) {
@@ -364,14 +410,16 @@ export function findBestAdjacentSeatBlock(
   controls: PageControl[],
   ticketCount: number,
   requiredLabels: string[] = [],
+  preference?: string | null,
 ): SeatOption[] | undefined {
-  const seats = controls.flatMap(control => {
-    if (!isInteractive(control)) return [];
+  const layout = controls.flatMap(control => {
     const seat = parseSeatLabel(control.name);
+    return seat ? [{control,...seat,x:control.seatX,y:control.seatY}] : [];
+  });
+  const seats = layout.filter(({control}) => {
+    if (!isInteractive(control)) return false;
     const selected = selectedSeatLabels([control]).length > 0;
-    if (!seat || isUnavailable(control) ||
-        (!selected && control.availability !== "available")) return [];
-    return [{ control, ...seat }];
+    return !isUnavailable(control) && (selected || control.availability === "available");
   });
   const required = new Set(requiredLabels);
   const rows = new Map<string, SeatOption[]>();
@@ -413,5 +461,6 @@ export function findBestAdjacentSeatBlock(
       });
     }
   }
-  return candidates.sort((left, right) => left.score - right.score)[0]?.block;
+  const blocks = candidates.sort((left, right) => left.score - right.score).map(c=>c.block);
+  return preferredBlock(blocks, layout, preference, layout.find(s=>s.control.screenEdge)?.control.screenEdge);
 }

@@ -7,6 +7,29 @@
 }
 
 * { box-sizing: border-box; }
+.seat-choices { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+.seat-choices button[aria-pressed=true] { background:#4338ca; color:white; }
+.panel-switch { display:flex; gap:7px; margin:16px 0 10px; }
+.panel-switch button { flex:1; background:#e9eaf4; color:#25205e; border-color:transparent; }
+.panel-switch button[aria-pressed=true] { background:#ffc83d; color:#211f35; border-color:#ffc83d; }
+.panel-switch button:focus-visible { outline:2px solid #4338ca; outline-offset:2px; }
+.app.panel { padding:16px; }
+.app.panel h1, .compact h1 { color:#25205e; font-size:21px; }
+.app .brand-mark { flex:none; width:32px; height:32px; border-radius:10px; }
+.app .header .button-row { gap:6px; }
+.header .icon-button { white-space:nowrap; padding:7px 10px; }
+.mode-hint { color:#59647a; font-size:12px; line-height:1.45; overflow-wrap:anywhere; }
+.mode-hint span { color:#25205e; font-weight:600; }
+.agent-panel { overflow-wrap:anywhere; }
+.agent-panel .browser-progress { border-left:4px solid #4b4098; }
+.agent-panel .browser-progress .step { margin-top:6px; }
+.agent-panel .primary { width:100%; margin-top:8px; }
+.agent-panel label { margin-top:0; }
+.agent-panel .quick-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
+.agent-panel li { margin:8px 0; font-size:13px; color:#526179; }
+.agent-panel li:last-child { color:#2834a4; font-weight:600; }
+.agent-panel ol { padding-left:20px; }
+.agent-panel .fine-print { margin-top:14px; }
 body { margin: 0; min-width: 320px; }
 .app { width: min(760px, 100%); margin: 0 auto; padding: 22px; }
 .compact { width: 380px; padding: 16px; }
@@ -41,6 +64,9 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .status-waiting_for_approval { color: #714d00; background: #fff2ca; }
 .status-failed, .status-blocked { color: #992d38; background: #ffeaec; }
 .step { margin-top: 12px; white-space: pre-wrap; font-size: 13px; line-height: 1.5; }
+.step, .error, .activity li, .seat-map-metadata { overflow-wrap: anywhere; }
+.seat-map-consent { margin-top: 12px; }
+.task-heading > div { min-width: 0; overflow-wrap: anywhere; }
 .summary { overflow: auto; margin: 12px 0 0; padding: 10px; border-radius: 8px; background: #f4f6fa; font: 12px/1.6 "Segoe UI", sans-serif; white-space: pre-wrap; }
 .activity { margin-top: 14px; border-top: 1px solid #edf0f5; padding-top: 10px; }
 .activity summary { color: #45536a; cursor: pointer; font-size: 12px; font-weight: 650; }

@@ -16,6 +16,13 @@ import {
 } from "../browser-extension/src/shared/agent-contracts.js";
 import { parseExternalExtensionMessage } from "../browser-extension/src/shared/messages.js";
 
+test("the external relay cannot request private seat previews", () => {
+  assert.equal(parseExternalExtensionMessage({type:"APPROVE_TASK",autoSelectForTask:"task"}),undefined);
+  assert.equal(parseExternalExtensionMessage({type:"CONTINUE_TASK",autoSelectForTask:"task"}),undefined);
+  assert.equal(parseExternalExtensionMessage({type:"GET_SEAT_MAP_PREVIEW"}),undefined);
+  assert.equal(parseExternalExtensionMessage({type:"SELECT_BEST_SEATS",taskId:"task",shareWithGemini:true}),undefined);
+});
+
 test("normalizes BookMyShow control links to bounded, safe page URLs", () => {
   assert.equal(
     safeObservationHref("https://in.bookmyshow.com/movies/sangareddy?token=private#seats"),

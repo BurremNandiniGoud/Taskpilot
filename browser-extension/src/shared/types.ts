@@ -29,10 +29,11 @@ export interface BookingRequest {
   timeRange: TimeRange | null;
   ticketCount: number | null;
   seatCategory: string | null;
+  seatPosition?: string | null;
   maxTotal: number | null;
 }
 
-export type RequirementField = "language" | "format" | "movie" | "city" | "date" | "ticketCount" | "timeRange" | "seatCategory";
+export type RequirementField = "language" | "format" | "movie" | "city" | "date" | "ticketCount" | "seatPosition" | "timeRange" | "seatCategory";
 
 export interface BookingDefaults {
   timezone: string;
@@ -99,17 +100,20 @@ export interface TaskState extends AgentTaskCore {
   pendingShow?: { minutes: number; name: string; href?: string };
   refreshDocument?: string;
   cityVerified?: boolean;
+  autoSelectSeats?: boolean;
   languageVerified?: boolean;
   languageVerificationPending?: boolean;
   bookingTabId?: number;
   pendingField?: RequirementField;
   pendingQuestion?: string;
+  seatCategoryOptions?: Array<{ name: string; price?: number }>;
   decisionOptions?: DecisionOption[];
   priceBreakdown?: PriceBreakdown;
   selectedShowtime?: string;
   manualShowtimePending?: boolean;
   seatCategorySelected?: boolean;
   seatCategoryAvailabilityVerified?: boolean;
+  seatPrice?: { url: string; documentId?: string; category: string; amount: number };
   seatCategorySelectionRequired?: boolean;
   pendingSeatCount?: number;
   pendingSeatCategory?: string;
@@ -118,6 +122,7 @@ export interface TaskState extends AgentTaskCore {
   seatTargetLabels?: string[];
   selectedSeatLabels?: string[];
   seatMapProposal?: SeatMapProposal;
+  seatMapViews?: number;
   pendingSeatClick?: string;
   seatMapAdjustmentStage?: number;
   seatMapOriginalZoom?: number;

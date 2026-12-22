@@ -78,6 +78,19 @@ function visionResult(): SeatMapVisionResult {
   };
 }
 
+test("applies preferences to visual maps without substituting sold or unknown seats", () => {
+  const { seats } = visionResult();
+  const choose = (seatPosition:string) =>
+    chooseAdjacentSeats(seats,{...request,seatPosition})?.map(seat=>seat.label);
+  assert.deepEqual(choose("AA1, AA2"),["AA01","AA02"]);
+  assert.equal(choose("AA2, AA3"),undefined);
+  assert.equal(choose("Right"),undefined);
+  assert.equal(choose("Front"),undefined);
+  for (const seat of seats) seat.state="available";
+  assert.deepEqual(choose("Right"),["AA03","AA04"]);
+  assert.deepEqual(choose("Center"),["AA02","AA03"]);
+});
+
 function modelResponse(value: unknown) {
   return new Response(JSON.stringify({
     candidates: [{ content: { parts: [{ text: JSON.stringify(value) }] } }],
@@ -90,7 +103,6 @@ test("sends a task-consented seat-map image and booking context to the configure
   let requestKey = "";
   let body: Record<string, unknown> = {};
   const analysis = await analyzeSeatMapWithGemini({
-    instruction: "Two Sofa seats at the exact theatre.",
     request,
     priorSelectedSeats: [],
   }, screenshot, consent, settings, async (input, init) => {
@@ -121,7 +133,6 @@ test("never sends a screenshot without task-specific Gemini consent", async () =
   let sent = false;
   await assert.rejects(
     analyzeSeatMapWithGemini({
-      instruction: "Book seats",
       request,
       priorSelectedSeats: [],
     }, screenshot, { granted: false, recipient: null, grantedAt: null }, settings, async () => {
@@ -133,11 +144,17 @@ test("never sends a screenshot without task-specific Gemini consent", async () =
   assert.equal(sent, false);
 });
 
+test("preserves Gemini's clipped-row warning even on a viewport-sized canvas", async () => {
+  const result = { ...visionResult(), rowsCutOffBelow: true };
+  const analysis = await analyzeSeatMapWithGemini({request, priorSelectedSeats: []}, screenshot,
+    consent, settings, async () => modelResponse(result), undefined, async source => source.dataUrl);
+  assert.equal(analysis.result.rowsCutOffBelow, true);
+});
+
 test("retries bounded 429 and 503 responses without any browser action", async () => {
   let calls = 0;
   const waits: number[] = [];
   const analysis = await analyzeSeatMapWithGemini({
-    instruction: "Book seats",
     request,
     priorSelectedSeats: [],
   }, screenshot, consent, settings, async () => {
@@ -150,6 +167,42 @@ test("retries bounded 429 and 503 responses without any browser action", async (
   assert.equal(analysis.result.seats.length, 4);
   assert.equal(calls, 3);
   assert.deepEqual(waits, [400, 800]);
+});
+
+test("accepts separate row and seat numbers while checking both against the map", () => {
+  const result = visionResult();
+  result.rows = [{label:"aa",seatLabels:["01","02","AA-03","AA 04"]}];
+  result.seats[0].label = "01";
+  result.seats[1].label = "aa2";
+  const checked = validateSeatMapVisionResult(result);
+  assert.deepEqual(checked.seats.map(s=>s.label),["AA01","AA02","AA03","AA04"]);
+  result.seats[0].label="A01";
+  assert.throws(()=>validateSeatMapVisionResult(result),/inconsistent/);
+});
+
+test("excludes inconsistent AA metadata without hiding a possible existing selection", async () => {
+  const result = visionResult();
+  result.rows.push({label:"A",seatLabels:["01","02"]});
+  result.rows[0].seatLabels = ["AA1","AA01"];
+  const gold = result.seats.slice(0,2).map(s=>({...s,row:"A",label:String(s.number),category:"Gold"}));
+  result.seats.push(...gold);
+  const analyze = () => analyzeSeatMapWithGemini({
+    request:{...request,seatCategory:"Gold"},priorSelectedSeats:[],
+  },screenshot,consent,settings,async()=>modelResponse(result),undefined,async source=>source.dataUrl);
+  const analysis = await analyze();
+  assert.deepEqual(analysis.result.seats.map(s=>s.label),["A01","A02"]);
+  result.seats[0].state="selected";
+  await assert.rejects(analyze(),/inconsistent/);
+});
+
+test("uses only green outlined seats and rejects consecutively numbered seats across an aisle", () => {
+  const seats = visionResult().seats.map(seat=>({...seat,state:"available" as const}));
+  const boxes = seats.map(s => ({x:s.x,y:s.y,width:0.08,height:0.08,state:"available" as const}));
+  assert.deepEqual(chooseAdjacentSeats(seats,request,0.9,"unknown",boxes)?.map(s=>s.number),[2,3]);
+  boxes[2].x = seats[2].x = 0.59;
+  boxes[3].x = seats[3].x = 0.69;
+  assert.equal(chooseAdjacentSeats(seats,{...request,seatPosition:"AA2, AA3"},0.9,"unknown",boxes),undefined);
+  assert.equal(chooseAdjacentSeats(seats,{...request,seatPosition:"AA1, AA2"},0.9,"unknown",boxes.slice(1)),undefined);
 });
 
 test("rejects malformed, mislabeled, and unassociated visual seats", () => {
@@ -293,7 +346,6 @@ test("rejects genuinely unreadable composite crops and stale screenshot observat
 
   let calls = 0;
   await assert.rejects(analyzeSeatMapWithGemini({
-    instruction: "Book seats",
     request,
     priorSelectedSeats: [],
   }, {
@@ -321,7 +373,6 @@ test("sends one composite crop for multiple regions and maps its seat center to 
   };
   let cropIndex = 0;
   const analysis = await analyzeSeatMapWithGemini({
-    instruction: "Find Sofa seats",
     request,
     priorSelectedSeats: [],
   }, multiScreenshot, consent, settings, async (_input, init) => {
@@ -348,7 +399,6 @@ test("sends one composite crop for multiple regions and maps its seat center to 
 
 test("rejects malformed Gemini JSON and retries service unavailability without another browser action", async () => {
   await assert.rejects(analyzeSeatMapWithGemini({
-    instruction: "Book seats",
     request,
     priorSelectedSeats: [],
   }, screenshot, consent, settings, async () => new Response(JSON.stringify({
@@ -358,7 +408,6 @@ test("rejects malformed Gemini JSON and retries service unavailability without a
   let calls = 0;
   const waits: number[] = [];
   const result = await analyzeSeatMapWithGemini({
-    instruction: "Book seats",
     request,
     priorSelectedSeats: [],
   }, screenshot, consent, settings, async () => {
@@ -376,7 +425,6 @@ test("reports the rejected Gemini label and measured crop geometry", async () =>
   const invalid = visionResult();
   invalid.seats[0].label = "UNKNOWN";
   await assert.rejects(analyzeSeatMapWithGemini({
-    instruction: "Find Sofa seats",
     request,
     priorSelectedSeats: [],
   }, screenshot, consent, settings, async () => modelResponse(invalid), undefined, async source => source.dataUrl),

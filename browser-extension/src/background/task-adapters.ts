@@ -17,8 +17,8 @@ export interface TaskAdapter<TTask extends AgentTaskCore = AgentTaskCore> {
   readonly id: string;
   startTask(instruction: string, screenshotConsent?: boolean): Promise<TTask>;
   answerRequirement(answer: string): Promise<TTask>;
-  approveTask(): Promise<TTask>;
-  continueTask(): Promise<TTask>;
+  approveTask(autoSelectForTask?: string): Promise<TTask>;
+  continueTask(autoSelectForTask?: string): Promise<TTask>;
   chooseDecisionOption(optionId: string): Promise<TTask>;
   cancelTask(): Promise<TTask>;
   focusTaskTab(): Promise<void>;

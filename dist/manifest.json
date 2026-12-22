@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "TaskPilot",
-  "version": "0.2.0",
-  "description": "A standalone, user-approved BookMyShow booking assistant.",
+  "version": "0.3.9",
+  "description": "Movie booking and browser tasks in your current window, with live progress in the TaskPilot side panel.",
   "permissions": [
     "storage",
     "tabs",
@@ -10,7 +10,9 @@
     "scripting",
     "activeTab"
   ],
+  "optional_host_permissions": ["https://www.youtube.com/*"],
   "host_permissions": [
+    "https://classroom.google.com/*",
     "https://bookmyshow.com/*",
     "https://*.bookmyshow.com/*",
     "https://api.openai.com/*",
@@ -32,6 +34,10 @@
     "matches": ["http://127.0.0.1:5173/*"]
   },
   "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1:5173/*"],
+      "js": ["classroom-bridge.js"]
+    },
     {
       "matches": [
         "https://bookmyshow.com/*",
